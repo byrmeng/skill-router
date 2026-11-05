@@ -1,0 +1,19 @@
+{
+  "name": "skill-router",
+  "version": "0.2.0",
+  "description": "Categorize every installed Claude Code skill and load only the ones each project needs.",
+  "author": {
+    "name": "Bayram Er"
+  },
+  "license": "MIT",
+  "keywords": [
+    "skills",
+    "context",
+    "router",
+    "per-project",
+    "skill-management"
+  ],
+  "skills": "./skills/",
+  "homepage": "https://github.com/byrmeng/skill-router",
+  "repository": "https://github.com/byrmeng/skill-router"
+}

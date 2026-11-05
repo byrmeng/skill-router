@@ -1,0 +1,103 @@
+# skill-router
+
+[English](README.md) | Türkçe
+
+**Her projede yalnızca o projenin gerçekten ihtiyaç duyduğu Claude Code skill'lerini yükler.**
+
+Claude Code, kurulu her skill'in açıklamasını her oturumun bağlamına ekler. Birkaç skill paketi kurunca her projede 100'den fazla açıklama bağlamda durur: Arduino kütüphanesi üzerinde çalışırken React animasyon skill'leri, doküman sitesinde Swift kuralları yüklenir. Bu hem token harcar hem de Claude'un doğru skill'i seçmesini zorlaştırır.
+
+skill-router kurulu her şeyin kategorilere ayrılmış bir kataloğunu tutar ve her projeye kendi profilini verir; böylece o projede yalnızca ilgili skill'ler yüklenir.
+
+## Nasıl çalışır
+
+1. **Katalog.** `scan`, tüm kullanıcı skill'lerini (`~/.claude/skills`) ve etkin plugin'leri okur; ad, açıklama, boyut ve içerik özetini (hash) `~/.claude/skill-router/catalog.json` dosyasına yazar.
+2. **Kategorilere ayırma.** Claude her skill'e sabit bir [kategori listesinden](skills/skill-router/references/taxonomy.md) (workflow, language, frontend-design, security…) bir kategori ve etiketler atar: diller, çatılar (framework), proje türleri ve kapsam (`always`, `project`, `on-demand`). Yalnızca yeni veya değişmiş skill'ler yeniden kategorilenir; hangisinin değiştiğini hash gösterir.
+3. **Algılama.** `detect` projeyi okur: dosya uzantıları, işaret dosyaları (`package.json`, `platformio.ini`, `pyproject.toml`…), bağımlılıklar ve README.
+4. **Seçme ve uygulama.** Claude kataloğu projeyle eşleştirir, öneriyi size gösterir; onaylarsanız `apply` profili yazar.
+5. **Güncel kalma.** Bir `SessionStart` kancası (hook) her oturum başında hızlıca yeniden tarar; model çağrısı yapmaz. Yeni bir skill kurduysanız Claude'a onu kategorilemesini söyler. Profili olmayan bir projeye girdiğinizde bir kez profil kurmayı önerir.
+6. **Projeyle birlikte büyüme.** Her profil, projenin o anki dillerinin, çatılarının ve proje türlerinin bir anlık görüntüsünü saklar. Projeye yeni bir şey eklendiğinde (Python dosyaları, bir React bağımlılığı, bir Dockerfile…) ya da projeye uyan yeni bir skill kurduğunuzda, kanca gizli skill'ler arasından eşleşenleri bulur ve Claude bunları eklemeyi önerir. Reddederseniz bir daha önerilmez. Sonradan kurulan ve projeye uymayan skill'ler bir sonraki `refresh` ile gizlenir. `growth: "auto"` ayarında eşleşen skill'ler sorulmadan eklenir.
+7. **Sizin çağırmanıza gerek kalmaz.** Profili olan bir projede kanca Claude'a kısa bir kullanım planı da verir: hangi iş türünde hangi skill'in çağrılacağı. Claude bu skill'leri kendisi çağırır; skill adı söylemeniz gerekmez.
+
+### Neyi değiştirir
+
+Yalnızca Claude Code'un belgelenmiş iki ayarını, projenin `.claude/settings.local.json` dosyasında (kişisel; Claude Code bunu git'e eklemez) ya da `--shared` ile `.claude/settings.json` dosyasında:
+
+| Ayar | Etkisi |
+|---|---|
+| `skillOverrides` | Projenin ihtiyaç duymadığı kullanıcı skill'lerini gizler. Varsayılan değer `user-invocable-only`: Claude'un bağlamından çıkar ama `/ad` ile hâlâ çağrılabilir. `--mode off` tamamen gizler. Anahtar olarak skill'in **klasör** adı kullanılır. |
+| `enabledPlugins` | Gereksiz plugin'leri yalnızca bu projede kapatır (`"plugin@marketplace": false`). Claude Code bir plugin içindeki tek bir skill'i gizleyemez; plugin'ler bütün olarak açılır ya da kapanır. |
+
+Hiçbir dosya taşınmaz veya silinmez. Elle girdiğiniz değerlerin üzerine yazılmaz. `reset`, `apply`'ın yazdığını birebir geri alır; kaydı `.claude/skill-router.json` dosyasında tutulur.
+
+### Neyi okur, neyi yazar
+
+- **Okur:** kullanıcı ve plugin skill'lerinin `SKILL.md` başlık bilgisi (frontmatter), `plugins/installed_plugins.json` ve kullanıcı ayarlarınızdaki `enabledPlugins` anahtarı (kapalı plugin'leri atlamak için). Projede: dosya adları, işaret dosyaları, `package.json` bağımlılıkları ve README'nin ilk 800 karakteri.
+- **Yazar:** `~/.claude/skill-router/` (katalog ve ayarlar); projede `.claude/settings.local.json` (`--shared` ile `settings.json`) ve `.claude/skill-router.json`.
+- **Asla:** ağ erişimi, script'ten model çağrısı, kullanıcı düzeyindeki ayarlarda veya herhangi bir skill'in dosyalarında değişiklik.
+- **Kanca:** `router.mjs hook` komutunu çalıştıran tek bir `SessionStart` kancası (`startup`, `clear`). Herhangi bir hatada sessizce çıkar.
+
+## Kurulum
+
+Claude Code ve Node.js 18+ gerekir.
+
+```bash
+claude plugin marketplace add byrmeng/skill-router
+claude plugin install skill-router@skill-router
+```
+
+Ya da yerel bir kopyadan:
+
+```bash
+git clone https://github.com/byrmeng/skill-router
+claude plugin marketplace add ./skill-router
+claude plugin install skill-router@skill-router
+```
+
+Yeni bir oturum açın. İlk oturumda Claude'a kurulu skill'lerinizi kategorilemesi hatırlatılır; onaylayın.
+
+## Kullanım
+
+Claude'a doğal dille söylemeniz yeterli:
+
+- "Skill'lerimi kategorile" — yeni skill kurduktan sonra (kanca da hatırlatır).
+- "Bu proje için skill'leri ayarla" — algılar, önerir, onay alır, uygular.
+- "security-audit skill'ini bu projeye ekle" / "X'i bu projede neden göremiyorsun?"
+- "Bu projede yine tüm skill'leri kullan" — sıfırlar.
+- Proje büyüdüğünde bir şey söylemenize gerek yok: oturum başında Claude artık uyan skill'leri önerir.
+
+Komut satırı aracı doğrudan da çalışır (`node scripts/router.mjs <komut>`):
+
+| Komut | Amaç |
+|---|---|
+| `scan` | Kataloğu yeniler, kategorisiz skill'leri listeler |
+| `pending` | Kategorilenmesi gereken skill'ler |
+| `categorize --file cats.json` | Kategorileri kaydeder (`[{"id","category","tags","summary"}]`) |
+| `catalog --compact` | Kategorili katalog |
+| `detect [dizin]` | Proje sinyalleri |
+| `apply [dizin] --keep a,b --plugins x,y [--shared] [--mode off]` | Profili yazar |
+| `status [dizin]` · `reset [dizin]` · `ignore [dizin]` | Göster, geri al, öneriyi sustur |
+| `suggest [dizin]` | Profilden bu yana projeye neler eklendi; artık uyan gizli skill'ler |
+| `add [dizin] --skills a,b [--plugins x]` · `decline [dizin] --skills a,b` | Profile ekle / bu projede bir daha önerme |
+| `refresh [dizin]` | Profili yeniden uygular (sonradan kurulan skill'leri gizler) |
+| `config` | `~/.claude/skill-router/config.json`: `core` (her zaman açık), `hideMode`, `suggestOnNewProject`, `growth` (`ask`/`auto`/`off`), `playbook` |
+
+Değişiklikler bir sonraki oturumda geçerli olur (`/clear` veya yeniden başlatma). Sonucu `/context` (Skills satırı) veya `/doctor` ile görebilirsiniz.
+
+## Sınırlar
+
+- Plugin'ler proje başına ya hep ya hiç; bu Claude Code'un bir sınırı.
+- Hesapla eşitlenen (claude.ai) skill'ler ve kurumsal politikayla gelen skill'ler yönetilmez.
+- Kategoriler skill açıklamalarından çıkarılır; açıklama ne kadar iyiyse kategori de o kadar isabetli olur. Herhangi bir kaydı kendi JSON'unuzla `categorize` çalıştırarak düzeltebilirsiniz.
+- Boyut tahminleri token değil, açıklamaların karakter sayısıdır.
+
+## Geliştirme
+
+```bash
+npm test
+```
+
+Hiçbir bağımlılığı yok. Testler komut satırı aracını geçici bir `CLAUDE_CONFIG_DIR` üzerinde çalıştırır, gerçek kurulumunuza dokunmaz.
+
+## Lisans
+
+MIT

@@ -1,0 +1,16 @@
+{
+  "name": "skill-router",
+  "description": "skill-router: load only the Claude Code skills each project needs.",
+  "owner": {
+    "name": "Bayram Er"
+  },
+  "plugins": [
+    {
+      "name": "skill-router",
+      "source": "./",
+      "description": "Categorize every installed Claude Code skill and load only the ones each project needs.",
+      "version": "0.2.0",
+      "category": "productivity"
+    }
+  ]
+}
