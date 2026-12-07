@@ -25,16 +25,16 @@ Yalnızca Claude Code'un belgelenmiş iki ayarını, projenin `.claude/settings.
 | Ayar | Etkisi |
 |---|---|
 | `skillOverrides` | Projenin ihtiyaç duymadığı kullanıcı skill'lerini gizler. Varsayılan değer `user-invocable-only`: Claude'un bağlamından çıkar ama `/ad` ile hâlâ çağrılabilir. `--mode off` tamamen gizler. Anahtar olarak skill'in **klasör** adı kullanılır. |
-| `enabledPlugins` | Gereksiz plugin'leri yalnızca bu projede kapatır (`"plugin@marketplace": false`). Claude Code bir plugin içindeki tek bir skill'i gizleyemez; plugin'ler bütün olarak açılır ya da kapanır. |
+| `enabledPlugins` | Gereksiz plugin'leri yalnızca bu projede kapatır (`"plugin@marketplace": false`); kullanıcı ayarlarında kapalı olup bu projede tutulan bir plugin'i ise açar (`true`). Claude Code bir plugin içindeki tek bir skill'i gizleyemez; plugin'ler bütün olarak açılır ya da kapanır. |
 
 Hiçbir dosya taşınmaz veya silinmez. Elle girdiğiniz değerlerin üzerine yazılmaz. `reset`, `apply`'ın yazdığını birebir geri alır; kaydı `.claude/skill-router.json` dosyasında tutulur.
 
 ### Neyi okur, neyi yazar
 
-- **Okur:** kullanıcı ve plugin skill'lerinin `SKILL.md` başlık bilgisi (frontmatter), `plugins/installed_plugins.json` ve kullanıcı ayarlarınızdaki `enabledPlugins` anahtarı (kapalı plugin'leri atlamak için). Projede: dosya adları, işaret dosyaları, `package.json` bağımlılıkları ve README'nin ilk 800 karakteri.
+- **Okur:** kullanıcı ve plugin skill'lerinin `SKILL.md` başlık bilgisi (frontmatter), `plugins/installed_plugins.json` ve kullanıcı ayarlarınızdaki `enabledPlugins` anahtarı (hangi plugin'lerin global olarak kapalı olduğunu bilmek için; bunlar da kataloğa girer, böylece bir projede açılabilir). Projede: dosya adları, işaret dosyaları, `package.json` bağımlılıkları ve README'nin ilk 800 karakteri.
 - **Yazar:** `~/.claude/skill-router/` (katalog ve ayarlar); projede `.claude/settings.local.json` (`--shared` ile `settings.json`) ve `.claude/skill-router.json`.
 - **Asla:** ağ erişimi, script'ten model çağrısı, kullanıcı düzeyindeki ayarlarda veya herhangi bir skill'in dosyalarında değişiklik.
-- **Kanca:** `router.mjs hook` komutunu çalıştıran tek bir `SessionStart` kancası (`startup`, `clear`). Herhangi bir hatada sessizce çıkar.
+- **Kanca:** `router.mjs hook` komutunu çalıştıran tek bir `SessionStart` kancası (`startup`, `clear`, `compact`). Herhangi bir hatada sessizce çıkar.
 
 ## Kurulum
 

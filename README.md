@@ -25,16 +25,16 @@ Only two documented Claude Code settings, in the project's `.claude/settings.loc
 | Setting | Effect |
 |---|---|
 | `skillOverrides` | Hides user skills the project doesn't need. Default value `user-invocable-only`: hidden from Claude's context but still callable as `/name`. `--mode off` hides them completely. Keys are skill **folder** names. |
-| `enabledPlugins` | Turns unneeded plugins off for this project only (`"plugin@marketplace": false`). Claude Code cannot hide single skills inside a plugin, so plugins are kept or dropped whole. |
+| `enabledPlugins` | Turns unneeded plugins off for this project only (`"plugin@marketplace": false`), and turns on a plugin you keep that is disabled in your user settings (`true`). Claude Code cannot hide single skills inside a plugin, so plugins are kept or dropped whole. |
 
 Nothing is moved or deleted. Values you set by hand are never overwritten. `reset` removes exactly what `apply` wrote, and a record of it lives in `.claude/skill-router.json`.
 
 ### What it reads and writes
 
-- **Reads:** `SKILL.md` frontmatter of user skills and plugin skills, `plugins/installed_plugins.json`, and the `enabledPlugins` key of your user settings (to skip disabled plugins). In a project: file names, marker files, `package.json` dependencies and the first 800 characters of the README.
+- **Reads:** `SKILL.md` frontmatter of user skills and plugin skills, `plugins/installed_plugins.json`, and the `enabledPlugins` key of your user settings (to know which plugins are off globally; they are cataloged too, so a project can turn one on). In a project: file names, marker files, `package.json` dependencies and the first 800 characters of the README.
 - **Writes:** `~/.claude/skill-router/` (catalog and config) and, in a project, `.claude/settings.local.json` (or `settings.json` with `--shared`) plus `.claude/skill-router.json`.
 - **Never:** network access, model calls from the script, changes to user-level settings or to any skill's files.
-- **Hook:** one `SessionStart` hook (`startup`, `clear`) that runs `router.mjs hook`. It exits silently on any error.
+- **Hook:** one `SessionStart` hook (`startup`, `clear`, `compact`) that runs `router.mjs hook`. It exits silently on any error.
 
 ## Install
 

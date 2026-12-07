@@ -10,7 +10,7 @@ Every installed skill's description is loaded into every session. With dozens or
 It changes only two documented Claude Code settings in the project's `.claude/settings.local.json` (or `.claude/settings.json` with `--shared`):
 
 - `skillOverrides` hides user-level skills (`~/.claude/skills/<folder>`), keyed by **folder name**.
-- `enabledPlugins` turns whole plugins off for this project. Individual skills inside a plugin cannot be hidden; a plugin is kept or dropped as a unit.
+- `enabledPlugins` turns whole plugins off for this project, or on when a kept plugin is disabled in the user settings (catalog `plugins[].globallyDisabled`). Individual skills inside a plugin cannot be hidden; a plugin is kept or dropped as a unit.
 
 Nothing is moved or deleted. `reset` removes exactly the keys `apply` wrote, and never touches values the user set by hand.
 

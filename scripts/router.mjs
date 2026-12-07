@@ -50,6 +50,8 @@ const writeJson = (f, data) => {
 const sha = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
 const loadConfig = () => ({ ...DEFAULT_CONFIG, ...readJson(CONFIG, {}) });
 const norm = (p) => path.resolve(p).replace(/\\/g, "/").toLowerCase();
+// "p@m" matches "p@m" and "p": plugins can be named with or without @marketplace.
+const unitIn = (unit, list) => [...list].some((x) => x === unit || unit.split("@")[0] === x);
 
 // Minimal frontmatter reader: top-level scalar keys, quoted strings, and
 // folded/literal block scalars (>, >-, |, |-). Enough for SKILL.md headers.
@@ -129,10 +131,12 @@ function scanPlugins() {
   const skills = [];
   for (const [pid, installs] of Object.entries(installed.plugins || {})) {
     const inst = installs.find((x) => x.scope === "user") || installs[0];
-    if (!inst || enabled[pid] === false) continue;
+    if (!inst) continue;
     const pSkills = pluginSkillDirs(inst.installPath).map(readSkill).filter(Boolean);
+    // Globally disabled plugins are cataloged too, so a project can turn one on.
     plugins.push({ id: `plugin:${pid}`, key: pid, version: inst.version, skillCount: pSkills.length,
-      descChars: pSkills.reduce((a, s) => a + (s.modelInvocable ? s.descChars : 0), 0) });
+      descChars: pSkills.reduce((a, s) => a + (s.modelInvocable ? s.descChars : 0), 0),
+      ...(enabled[pid] === false ? { globallyDisabled: true } : {}) });
     for (const s of pSkills) skills.push({ id: `plugin:${pid}:${path.basename(s.path)}`, key: pid, source: "plugin", plugin: pid, ...s });
   }
   return { plugins, skills };
@@ -158,6 +162,8 @@ function refreshCatalog() {
     next.items[it.id] = { ...it, ...keep };
   }
   const removed = Object.keys(old.items || {}).filter((id) => !next.items[id]);
+  const same = JSON.stringify({ ...old, updatedAt: 0 }) === JSON.stringify({ ...next, updatedAt: 0 });
+  if (same) return { catalog: old, removed };
   writeJson(CATALOG, next);
   return { catalog: next, removed };
 }
@@ -278,18 +284,23 @@ export function suggest(root) {
   const cur = signals(detect(root));
   // Profiles written before snapshots existed: treat today's state as the baseline.
   const grown = diffSignals(cur, prof.signals || cur);
-  const declined = new Set(prof.declined || []);
+  const declined = prof.declined || [];
   const keep = new Set(prof.keep);
+  // Values the user set by hand in the settings file: theirs, never suggested or reported.
+  const settings = readJson(path.join(root, ".claude", prof.settingsFile), {});
+  const manualUser = Object.keys(settings.skillOverrides || {}).filter((k) => !(k in (prof.wrote.skillOverrides || {})));
+  const manualPlugins = Object.keys(settings.enabledPlugins || {}).filter((k) => !(k in (prof.wrote.enabledPlugins || {})));
   const hiddenUser = new Set(Object.keys(prof.wrote.skillOverrides || {}));
-  const offPlugins = new Set(Object.keys(prof.wrote.enabledPlugins || {}));
+  const globallyOff = (cat.plugins || []).filter((p) => p.globallyDisabled).map((p) => p.key);
+  const knownPlugins = new Set([...Object.keys(prof.wrote.enabledPlugins || {}), ...globallyOff]);
   const appliedAt = Date.parse(prof.appliedAt);
-  const knownPlugins = new Set([...offPlugins, ...prof.plugins]);
 
   const candidates = [], plugins = new Map(), unscoped = [];
   for (const it of Object.values(cat.items)) {
     const unit = it.source === "user" ? it.key : it.plugin;
-    if (declined.has(unit) || keep.has(unit) || prof.plugins.some((p) => p === unit || unit.split("@")[0] === p)) continue;
-    const isNew = it.source === "user" ? !hiddenUser.has(it.key) : !knownPlugins.has(it.plugin);
+    if (unitIn(unit, declined) || keep.has(unit) || unitIn(unit, prof.plugins)) continue;
+    if (it.source === "user" ? manualUser.includes(unit) : manualPlugins.includes(unit)) continue;
+    const isNew = it.source === "user" ? !hiddenUser.has(it.key) : !unitIn(it.plugin, knownPlugins);
     const newlyCategorized = it.categorizedAt && Date.parse(it.categorizedAt) > appliedAt;
     const reason = matches(it, grown) ? "project-grew" : (isNew || newlyCategorized) && matches(it, cur) ? "new-skill-fits" : null;
     if (isNew && !reason) { if (it.source === "user") unscoped.push(it.key); else unscoped.push(`plugin:${it.plugin}`); continue; }
@@ -314,6 +325,7 @@ export function reset(root) {
   const prof = readJson(profFile, null);
   if (!prof) return { changed: false };
   const f = path.join(root, ".claude", prof.settingsFile);
+  const exists = fs.existsSync(f);
   const s = readJson(f, {});
   for (const [k, v] of Object.entries(prof.wrote.skillOverrides || {})) {
     if (s.skillOverrides?.[k] === v) delete s.skillOverrides[k];
@@ -322,7 +334,7 @@ export function reset(root) {
     if (s.enabledPlugins?.[k] === v) delete s.enabledPlugins[k];
   }
   for (const k of ["skillOverrides", "enabledPlugins"]) if (s[k] && !Object.keys(s[k]).length) delete s[k];
-  writeJson(f, s);
+  if (exists) writeJson(f, s);
   fs.rmSync(profFile);
   return { changed: true, settingsFile: f };
 }
@@ -334,7 +346,6 @@ export function apply(root, { keep = [], plugins = [], shared = false, mode, dec
   const previous = readJson(path.join(root, ".claude", PROFILE_NAME), null);
   reset(root); // re-apply cleanly
   const keepSet = new Set([...keep, ...cfg.core]);
-  const pluginMatch = (pid, list) => list.some((p) => p === pid || pid.split("@")[0] === p);
   const keepPlugins = [...plugins, ...cfg.corePlugins];
 
   const wrote = { skillOverrides: {}, enabledPlugins: {} };
@@ -344,8 +355,10 @@ export function apply(root, { keep = [], plugins = [], shared = false, mode, dec
     wrote.skillOverrides[it.key] = hideMode;
   }
   for (const p of cat.plugins) {
-    if (pluginMatch(p.key, keepPlugins) || p.key.split("@")[0] === SELF_PLUGIN) continue;
-    wrote.enabledPlugins[p.key] = false;
+    const kept = unitIn(p.key, keepPlugins) || p.key.split("@")[0] === SELF_PLUGIN;
+    // Kept + globally off: turn it on here. Dropped + globally off: already off, nothing to write.
+    if (kept === !p.globallyDisabled) continue;
+    wrote.enabledPlugins[p.key] = kept;
   }
 
   const rel = shared ? "settings.json" : "settings.local.json";
@@ -362,15 +375,17 @@ export function apply(root, { keep = [], plugins = [], shared = false, mode, dec
   }
   writeJson(f, s);
 
+  const offGlobally = new Set(cat.plugins.filter((p) => p.globallyDisabled).map((p) => p.key));
+  const pluginOn = (pid, w) => (pid in w ? w[pid] : !offGlobally.has(pid));
   const visible = Object.values(cat.items).filter((i) =>
-    i.modelInvocable && (i.source === "user" ? !(i.key in wrote.skillOverrides) : !(i.plugin in wrote.enabledPlugins)));
-  const allInvocable = Object.values(cat.items).filter((i) => i.modelInvocable);
+    i.modelInvocable && (i.source === "user" ? !(i.key in wrote.skillOverrides) : pluginOn(i.plugin, wrote.enabledPlugins)));
+  const allInvocable = Object.values(cat.items).filter((i) => i.modelInvocable && (i.source === "user" || pluginOn(i.plugin, {})));
   const chars = (xs) => xs.reduce((a, i) => a + Math.min(i.descChars, 1536) + i.name.length, 0);
   const profile = {
     version: 1, appliedAt: new Date().toISOString(), settingsFile: rel,
     keep: [...keepSet], plugins: [...new Set(keepPlugins)], hideMode, wrote,
     signals: signals(detect(root)),
-    declined: [...new Set([...(previous?.declined || []), ...(declined || [])])].filter((d) => !keepSet.has(d) && !keepPlugins.includes(d)),
+    declined: [...new Set([...(previous?.declined || []), ...(declined || [])])].filter((d) => !keepSet.has(d) && !unitIn(d, keepPlugins) && !keepPlugins.some((p) => unitIn(p, [d]))),
     estimate: { listingCharsBefore: chars(allInvocable), listingCharsAfter: chars(visible) },
   };
   writeJson(path.join(root, ".claude", PROFILE_NAME), profile);
@@ -420,7 +435,7 @@ export function playbook(root) {
   if (!prof) return null;
   const cat = readJson(CATALOG, null) || refreshCatalog().catalog;
   const core = new Set(loadConfig().core);
-  const keptPlugin = (pid) => prof.plugins.some((p) => p === pid || pid.split("@")[0] === p);
+  const keptPlugin = (pid) => unitIn(pid, prof.plugins);
   const groups = new Map();
   for (const it of Object.values(cat.items)) {
     const kept = it.source === "user" ? prof.keep.includes(it.key) : keptPlugin(it.plugin);

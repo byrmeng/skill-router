@@ -198,3 +198,59 @@ test("playbook lists kept skills by task and leaves out hidden and on-demand one
   const hook = execFileSync(process.execPath, [ROUTER, "hook"], { env: s.env, input: JSON.stringify({ cwd: s.project }), encoding: "utf8" });
   assert.match(JSON.parse(hook).hookSpecificOutput.additionalContext, /playbook/);
 });
+
+// ---------- fixes ----------
+test("a declined plugin given by short name is not suggested again", () => {
+  const s = sandbox();
+  s.run("scan");
+  categorizeAll(s, { "plugin:p@m:ps": { languages: ["python"], scope: "project" } });
+  s.run("apply", s.project);
+  for (const n of ["a", "b", "c"]) fs.writeFileSync(path.join(s.project, `${n}.py`), "");
+  assert.deepEqual(s.run("suggest", s.project).plugins.map((p) => p.id), ["p@m"]);
+  s.run("decline", s.project, "--plugins", "p");
+  // A later re-categorization (e.g. after a plugin update) must not bring it back.
+  categorizeAll(s, { "plugin:p@m:ps": { languages: ["python"], scope: "project" } });
+  assert.deepEqual(s.run("suggest", s.project).plugins, []);
+});
+
+test("skills and plugins the user set by hand are not reported as unscoped", () => {
+  const s = sandbox();
+  s.run("scan");
+  fs.writeFileSync(path.join(s.project, ".claude", "settings.local.json"),
+    JSON.stringify({ skillOverrides: { gamma: "off" }, enabledPlugins: { "p@m": false } }));
+  s.run("apply", s.project, "--keep", "alpha,beta-folder");
+  const sug = s.run("suggest", s.project);
+  assert.deepEqual(sug.unscoped, []);
+});
+
+test("a globally disabled plugin is cataloged and can be turned on for one project", () => {
+  const s = sandbox();
+  fs.writeFileSync(path.join(s.claude, "settings.json"), JSON.stringify({ enabledPlugins: { "p@m": false } }));
+  const r = s.run("scan");
+  assert.equal(r.plugins, 1);
+  const cat = JSON.parse(fs.readFileSync(path.join(s.base, "home", "catalog.json"), "utf8"));
+  assert.equal(cat.plugins[0].globallyDisabled, true);
+  s.run("apply", s.project, "--keep", "alpha");
+  let st = JSON.parse(fs.readFileSync(path.join(s.project, ".claude", "settings.local.json"), "utf8"));
+  assert.equal(st.enabledPlugins, undefined); // already off: nothing written
+  assert.deepEqual(s.run("suggest", s.project).unscoped.filter((u) => u.startsWith("plugin:")), []);
+  s.run("add", s.project, "--plugins", "p");
+  st = JSON.parse(fs.readFileSync(path.join(s.project, ".claude", "settings.local.json"), "utf8"));
+  assert.equal(st.enabledPlugins["p@m"], true);
+  s.run("reset", s.project);
+  st = JSON.parse(fs.readFileSync(path.join(s.project, ".claude", "settings.local.json"), "utf8"));
+  assert.equal(st.enabledPlugins, undefined);
+});
+
+test("scan does not rewrite an unchanged catalog; reset does not create a missing settings file", () => {
+  const s = sandbox();
+  s.run("scan");
+  const f = path.join(s.base, "home", "catalog.json");
+  const before = fs.readFileSync(f, "utf8");
+  s.run("scan");
+  assert.equal(fs.readFileSync(f, "utf8"), before);
+  s.run("apply", s.project, "--keep", "alpha");
+  fs.rmSync(path.join(s.project, ".claude", "settings.local.json"));
+  s.run("reset", s.project);
+  assert.equal(fs.existsSync(path.join(s.project, ".claude", "settings.local.json")), false);
+});
