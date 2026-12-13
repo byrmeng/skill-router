@@ -12,14 +12,14 @@ description: Hands jobs to the user's Gemini through the agy CLI - web research,
 ## Workflow
 
 1. **A job fits Gemini** (see the class table). Run `G caps`: it returns `capabilities` and `always` (the classes the user said never to ask about). Offer only entries with status `verified` or `claimed`. Never offer `failed` ones unless the user asks.
-2. **Ask first**, in one line: the class, the model (from `G caps` / the class table) and every file that will be copied in and so sent to Google. Skip the question only if the class is in `always` from `G caps` (see below) and never for `document`. For `document`, say Gemini will run a script on this machine, and ask every time.
-3. **Run**: `G run --class <c> --prompt "<text>" [--files a,b] [--dest <dir>]`. Long text: write it to a file and pass `--prompt @file`. Image results arrive in `--dest` (copied from agy's artifact folder). Give the Bash tool a timeout of at least 240000 ms; run long jobs in the background.
+2. **Ask first**, in one line: the class, the model (from the class table below, or your `--model`) and every file that will be copied in and so sent to Google. Skip the question only if the class is in `always` from `G caps` (see below) and never for `document`. For `document`, say Gemini will run a script on this machine, and ask every time.
+3. **Run**: `G run --class <c> --prompt "<text>" [--files a,b] [--dest <dir>]`. Long text: write it to a file and pass `--prompt @file`. Image results arrive in `--dest` (copied from agy's artifact folder). Give the Bash tool a timeout of at least 300000 ms, or (`--timeout` + 90) s when you pass `--timeout`; run long jobs in the background. `--keep` leaves the job folder (it holds copies of the user's files): delete it when done.
 4. **Read the result fields**:
    - `error: "agy-missing"` -> offer to install (see Install).
    - `error: "not-logged-in"` -> tell the user to run `! agy login`.
    - `error: "quota"` -> do the job yourself and say so.
-   - `error: "guard-not-running"` -> containment did not engage, so nothing was collected. Tell the user plainly; `jobDir` still holds a folder with copies of their files: offer to delete it. Do not retry.
-   - `unknown class: …`, `input not found: …`, `input is not a file: …` -> fix the call (class name or `--files` path) and retry; nothing was sent.
+   - `error: "guard-not-running"` -> containment did not engage, so agy was stopped and nothing was collected. Tell the user plainly; `jobDir` still holds a folder with copies of their files: offer to delete it. Do not retry. Containment depends on agy's hook format and agy updates itself, so this can appear after an agy update: report it, don't work around it.
+   - `unknown class: …`, `input not found: …`, `input is not a file: …`, `prompt file not found: …` -> fix the call (class name, `--files` or `--prompt @file` path) and retry; nothing was sent.
    - `quotaLow` -> mention that Gemini quota is low.
    - `truncated: true` with `suggestedRetry` -> retry once with `--model <suggestedRetry.model>`. Never re-run a `document` job without asking again.
    - `guardDenials` / `deniedActions` -> tell the user what Gemini tried and was blocked from doing.
@@ -40,7 +40,7 @@ Pick the cheapest class that fits. The helper maps class to model and mode; pass
 | `deep` | hard reasoning, architecture, security review | carbon-high |
 | `document` | produce docx/xlsx/pptx/pdf by script | neon-medium |
 
-Only `document` can run commands; every other class is limited to reading the approved files and `search_web` (plus `read_url_content` for `research`, `generate_image` for `image`).
+Only `document` can run commands (`run_command`, `command_status`). The other classes may read the approved files, write to `out/`, and use only these tools: `research` `search_web`, `read_url_content`; `read`, `quick`, `deep` `search_web`; `code` none; `image` `generate_image`, the `image-generator` subagent, `send_message`. Any file a tool names must be inside the job folder.
 
 ## Always
 
