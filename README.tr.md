@@ -83,6 +83,26 @@ Komut satırı aracı doğrudan da çalışır (`node scripts/router.mjs <komut>
 
 Değişiklikler bir sonraki oturumda geçerli olur (`/clear` veya yeniden başlatma). Sonucu `/context` (Skills satırı) veya `/doctor` ile görebilirsiniz.
 
+## Gemini alt ajanı
+
+Gemini'ye de abonesiysen Claude, uygun işleri Google'ın Antigravity CLI'ı (`agy`) üzerinden ona verebilir: web araştırması, PDF/görsel/ses okuma, görsel üretimi, Office belgeleri, kod için ikinci görüş. Böylece Claude'un kendi yükü ve kotası azalır. `agy`'nin kurulu ve Gemini hesabınla giriş yapılmış olması gerekir; `agy` yoksa Claude bir kez kurmayı önerir (resmi kurulum betiği, sen onayladıktan sonra) ve "hayır" cevabını hatırlar.
+
+- Claude her zaman önce sorar ve Google'a gidecek dosyaları söyler. Bir iş türü için soruyu kapatmak için "araştırmayı hep Gemini'ye ver" de (belge işlerinde asla kapanmaz).
+- Claude Gemini modelini işin türüne göre seçer, cevabı kontrol eder ve "Gemini'nin sonucu" olarak sunar.
+- Gemini'nin neler yapabildiği büyüyen bir listedir: yeni iş türleri ve başarısızlıklar `~/.claude/skill-router/gemini.json` içine yazılır.
+- Sınırlama: her iş, yalnızca onayladığın dosyaları içeren geçici bir klasörde çalışır; bir koruma kancası klasör dışına okuma/yazmayı ve işin gerektirmediği araçları engeller. Komut çalıştırabilen tek sınıf `document`'tır (Gemini makinende bir betik yazıp çalıştırır); Claude bunu söyler ve her seferinde sorar. Koruma en iyi çabayla çalışan bir katmandır, sanal ortam (sandbox) değildir.
+
+`node scripts/gemini.mjs <komut>` (JSON çıktı):
+
+| Komut | Amaç |
+|---|---|
+| `status` | agy kurulu mu? giriş yapılmış mı? kalan kota |
+| `run --class <c> --prompt <metin\|@dosya> [--files a,b] [--model m] [--timeout s] [--dest dizin] [--keep]` | Gemini'ye iş ver. Sınıflar: `research` `read` `quick` `deep` `code` `image` `document` |
+| `caps` | Gemini'nin bilinen yetenekleri (varsayılanlar + öğrenilenler) |
+| `learn --class <c> --job "<metin>" --result ok\|fail [--note t]` | Bir yeteneği ya da başarısızlığı kaydet |
+| `always --class <c> [--off]` | Bu sınıfta devretmeden önce sormayı bırak |
+| `install-answer yes\|no` | "agy kurulsun mu?" cevabını hatırla |
+
 ## Sınırlar
 
 - Plugin'ler proje başına ya hep ya hiç; bu Claude Code'un bir sınırı.

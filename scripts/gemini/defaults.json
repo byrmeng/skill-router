@@ -9,16 +9,16 @@
     "document": { "model": "gemini-4-neon-medium", "mode": "default", "allowTools": ["run_command", "command_status"], "commands": true }
   },
   "capabilities": [
-    { "job": "web search with sources", "class": "research", "status": "verified", "source": "default" },
-    { "job": "generate an image with Nano Banana", "class": "image", "status": "verified", "source": "default" },
+    { "job": "web search with sources", "class": "research", "status": "verified", "source": "default", "note": "2026-12-13: real answer with URLs via the CLI, 15 s" },
+    { "job": "generate an image with Nano Banana", "class": "image", "status": "verified", "source": "default", "note": "2026-12-13: an SVG arrived in out/; the raster the image subagent made stayed in ~/.gemini/antigravity-cli/brain and was not copied into out/ (44 s)" },
     { "job": "short factual answer", "class": "quick", "status": "verified", "source": "default" },
     { "job": "read a web page", "class": "research", "status": "claimed", "source": "default" },
-    { "job": "read/summarise a PDF", "class": "read", "status": "claimed", "source": "default" },
+    { "job": "read/summarise a PDF", "class": "read", "status": "verified", "source": "default", "note": "2026-12-13: 1-page PDF summarised correctly, 15 s" },
     { "job": "analyse an image", "class": "read", "status": "claimed", "source": "default" },
     { "job": "analyse a video", "class": "read", "status": "claimed", "source": "default" },
-    { "job": "analyse MP3 audio", "class": "read", "status": "claimed", "source": "default" },
+    { "job": "analyse MP3 audio", "class": "read", "status": "verified", "source": "default", "note": "2026-12-13: Turkish speech transcribed correctly from an mp3, 15 s" },
     { "job": "WAV audio via read_file", "class": "read", "status": "failed", "source": "default", "note": "\"media data is empty, corrupted, or malformed\" on valid 16-bit PCM, 2026-12-13" },
-    { "job": "produce docx/xlsx/pptx via a script", "class": "document", "status": "claimed", "source": "default" },
+    { "job": "produce docx/xlsx/pptx via a script", "class": "document", "status": "verified", "source": "default", "note": "2026-12-13: docx built by a Gemini script (no python-docx; zip written by hand), valid OOXML, 74 s; xlsx/pptx untested" },
     { "job": "code review / second opinion", "class": "code", "status": "claimed", "source": "default" }
   ]
 }

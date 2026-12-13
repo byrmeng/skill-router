@@ -83,6 +83,26 @@ The CLI also works directly (`node scripts/router.mjs <command>`):
 
 Changes take effect in the next session (`/clear` or restart). Check with `/context` (Skills row) or `/doctor`.
 
+## Gemini as a sub-agent
+
+If you also pay for Gemini, Claude can hand it suitable jobs through Google's Antigravity CLI (`agy`): web research, reading PDFs, images and audio, image generation, Office documents, a second opinion on code. This lightens Claude's own load and quota. It needs `agy` installed and logged in to your Gemini account; if `agy` is missing, Claude offers once to install it (the official installer, after you confirm) and remembers a "no".
+
+- Claude always asks first, naming the files that will be sent to Google. Say "always give research to Gemini" to skip the question for one kind of job (never for documents).
+- Claude picks the Gemini model from the kind of job, checks the answer, and presents it as Gemini's result.
+- What Gemini can do is a list that grows: new kinds of jobs, and failures, are recorded in `~/.claude/skill-router/gemini.json`.
+- Containment: every job runs in a fresh temporary folder that holds only the files you approved, with a guard hook that denies reads and writes outside it and any tool the job does not need. Only `document` jobs may run commands (Gemini writes and runs a script on your machine); Claude says so and asks each time. The guard is a best-effort layer, not a sandbox.
+
+`node scripts/gemini.mjs <command>` (JSON output):
+
+| Command | Purpose |
+|---|---|
+| `status` | agy installed? logged in? quota left |
+| `run --class <c> --prompt <text\|@file> [--files a,b] [--model m] [--timeout s] [--dest dir] [--keep]` | Hand a job to Gemini. Classes: `research` `read` `quick` `deep` `code` `image` `document` |
+| `caps` | What Gemini is known to do (defaults plus learned) |
+| `learn --class <c> --job "<text>" --result ok\|fail [--note t]` | Record a capability or a failure |
+| `always --class <c> [--off]` | Stop asking before delegating this class |
+| `install-answer yes\|no` | Remember the answer to "install agy?" |
+
 ## Limits
 
 - Plugins are all-or-nothing per project; this is a Claude Code limit.

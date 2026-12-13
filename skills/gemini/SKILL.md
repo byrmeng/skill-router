@@ -1,0 +1,63 @@
+---
+name: gemini
+description: Hands jobs to the user's Gemini through the agy CLI - web research, reading PDFs/images/audio/video, image generation, documents, a second opinion on code. Use only when agy is set up. Always ask the user first.
+---
+
+# Gemini sub-agent (agy)
+
+`agy` is Google's Antigravity CLI. It lets Claude give a job to the user's Gemini subscription, so the user's two subscriptions share the work and Claude's own load and quota go down. Gemini is good at Google web search, image generation, and reading PDFs, images and audio.
+
+`G` below is `node "<this skill's folder>/../../scripts/gemini.mjs"` (installed as a plugin: `${CLAUDE_PLUGIN_ROOT}/scripts/gemini.mjs`). All output is JSON. Never call `agy` yourself; always go through `G`. The helper adds the safety flags, a guarded job folder, the quota check and the result parsing.
+
+## Workflow
+
+1. **A job fits Gemini** (see the class table). Run `G caps`. Offer only entries with status `verified` or `claimed`. Never offer `failed` ones unless the user asks.
+2. **Ask first**, in one line: the class, the model (from `G caps` / the class table) and every file that will be copied in and so sent to Google. Skip the question only if the class is in `always` (see below) and never for `document`. For `document`, say Gemini will run a script on this machine, and ask every time.
+3. **Run**: `G run --class <c> --prompt "<text>" [--files a,b] [--dest <dir>]`. Long text: write it to a file and pass `--prompt @file`. Give the Bash tool a timeout of at least 240000 ms; run long jobs in the background.
+4. **Read the result fields**:
+   - `error: "agy-missing"` -> offer to install (see Install).
+   - `error: "not-logged-in"` -> tell the user to run `! agy login`.
+   - `error: "quota"` -> do the job yourself and say so.
+   - `quotaLow` -> mention that Gemini quota is low.
+   - `truncated: true` with `suggestedRetry` -> retry once with `--model <suggestedRetry.model>`. Never re-run a `document` job without asking again.
+   - `guardDenials` / `deniedActions` -> tell the user what Gemini tried and was blocked from doing.
+5. **Check before you report.** Do sources look real? Do files exist and open? Look at an image before reporting it. Present the answer as Gemini's result, with what you checked and any doubt.
+6. **Learn.** If the job was a new kind (not covered by `G caps`), or a `claimed` job was tried: `G learn --class <c> --job "<one line>" --result ok|fail [--note "<why>"]`, then tell the user in one line ("Added to Gemini's list: ...").
+
+## Choosing the class
+
+Pick the cheapest class that fits. The helper maps class to model and mode; pass `--model` only to override.
+
+| Class | Typical jobs | Model |
+|---|---|---|
+| `quick` | short factual question, small transform | hydrogen-low |
+| `research` | web search, comparing options, "what's new in X" | neon-medium |
+| `read` | summarize or analyze a PDF, image, audio, video, web page | neon-medium |
+| `image` | generate or edit an image | hydrogen-medium |
+| `code` | second opinion, review, draft a function (drafts go to `out/`) | neon-high |
+| `deep` | hard reasoning, architecture, security review | carbon-high |
+| `document` | produce docx/xlsx/pptx/pdf by script | neon-medium |
+
+Only `document` can run commands; every other class is limited to reading the approved files and `search_web` (plus `read_url_content` for `research`, `generate_image` for `image`).
+
+## Always
+
+If the user says "always give X to Gemini": `G always --class <c>` (X = the class). Undo: `G always --class <c> --off`. Not available for `document`.
+
+## Install
+
+Only if the user says yes to installing agy, and never nag: after a "no" run `G install-answer no` and stop offering.
+
+1. Show the official command and what it does, and run it only after the user confirms. From Google's CLI getting-started page (`https://antigravity.google/docs/cli/getting-started`, checked 2026-12-13):
+   - Windows PowerShell: `irm https://antigravity.google/cli/install.ps1 | iex` (installs to `%LOCALAPPDATA%\agy\bin`)
+   - macOS / Linux: `curl -fsSL https://antigravity.google/cli/install.sh | bash` (installs to `~/.local/bin/agy`)
+2. Commands can change. If the page above or `https://antigravity.google/llms.txt` shows something different, use what it shows; do not guess a command.
+3. Tell the user to run `! agy login` (Google sign-in, interactive).
+4. `G install-answer yes`, then `G status` to confirm `loggedIn: true`.
+
+## Rules
+
+- No personal details (name, email, account, paths of the user's home) in prompts.
+- Never pass files the user did not approve. The helper copies only the listed files into the job folder.
+- Gemini's answer is a claim, not a fact, until you checked it.
+- `G status` shows install, login and quota; use it when something fails unexpectedly.
