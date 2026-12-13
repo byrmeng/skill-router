@@ -14,24 +14,55 @@ const PATH_KEY = /path|file|dir|uri/i;
 const deny = (reason) => ({ decision: "deny", reason });
 const allow = () => ({ decision: "allow" });
 
+const PATH_LIKE = /^([A-Za-z]:[\\/]|[/\\~]|file:)/i;
+const FREE_TEXT_KEY = /content|text|instruction|summary|description|query|pattern|replacement|diff|code/i;
+
+// Throws on values that cannot be judged safely (the caller turns that into deny).
 function norm(p, root) {
-  let s = String(p).replace(/^file:\/\//i, "").replace(/^\/(?=[A-Za-z]:)/, "");
-  s = path.resolve(root, s);
+  let s = String(p);
+  if (/^file:/i.test(s)) {
+    s = s.replace(/^file:(\/\/)?/i, (m, slashes) => (slashes ? "//" : ""));
+    if (s.startsWith("//")) {
+      s = s.slice(2);
+      const host = s.slice(0, s.indexOf("/") < 0 ? s.length : s.indexOf("/"));
+      if (host && host.toLowerCase() !== "localhost") throw new Error(`foreign file host: ${host}`);
+      s = s.slice(host.length);
+    }
+    s = decodeURIComponent(s);
+  }
+  if (s.startsWith("~")) throw new Error("home-relative path");
+  s = path.resolve(root, s.replace(/^\/(?=[A-Za-z]:)/, ""));
   return process.platform === "win32" ? s.toLowerCase() : s;
 }
 
 function inside(p, base) { return p === base || p.startsWith(base + path.sep); }
 
-function pathArgs(args) {
-  return Object.entries(args || {}).filter(([k, v]) => PATH_KEY.test(k) && typeof v === "string").map(([, v]) => v);
+// Collect every value that must be confined: strings under path-like keys (arrays and
+// objects searched recursively) plus path-looking strings under other keys.
+// Returns null when a path key holds something that is not a string or container.
+function collect(v, underPathKey, found) {
+  if (typeof v === "string") { if (underPathKey || PATH_LIKE.test(v)) found.push(v); return true; }
+  if (Array.isArray(v)) return v.every((x) => collect(x, underPathKey, found));
+  if (v && typeof v === "object") {
+    return Object.entries(v).every(([k, x]) => {
+      const isPath = underPathKey || PATH_KEY.test(k);
+      return !isPath && FREE_TEXT_KEY.test(k) ? true : collect(x, isPath, found);
+    });
+  }
+  return !underPathKey;
 }
 
 function confined(args, folders, policy) {
-  const paths = pathArgs(args);
+  const paths = [];
+  if (!collect(args || {}, false, paths)) return deny("path argument is not a string");
   if (!paths.length) return deny("no path argument");
-  const bases = folders.map((f) => norm(f, policy.root));
-  const bad = paths.find((p) => !bases.some((b) => inside(norm(p, policy.root), b)));
-  return bad === undefined ? allow() : deny(`path outside allowed folders: ${bad}`);
+  try {
+    const bases = folders.map((f) => norm(f, policy.root));
+    const bad = paths.find((p) => !bases.some((b) => inside(norm(p, policy.root), b)));
+    return bad === undefined ? allow() : deny(`path outside allowed folders: ${bad}`);
+  } catch (e) {
+    return deny(`unsafe path: ${e.message}`);
+  }
 }
 
 export function decide(toolCall, policy) {

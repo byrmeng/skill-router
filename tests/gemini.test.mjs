@@ -32,8 +32,36 @@ test("guard normalises Windows spellings", { skip: process.platform !== "win32" 
 });
 
 test("guard denies traversal and prefix siblings", () => {
-  assert.equal(decide(call("read_file", { Path: path.join(root, "in", "..", "..", "secret.txt") }), policy()).decision, "deny");
+  assert.equal(decide(call("read_file", { Path: root + "/in/../../secret.txt" }), policy()).decision, "deny");
+  if (process.platform === "win32") assert.equal(decide(call("read_file", { Path: root + "\\in\\..\\..\\secret.txt" }), policy()).decision, "deny");
   assert.equal(decide(call("read_file", { Path: path.join(root + "-evil", "in", "a") }), policy()).decision, "deny");
+});
+
+test("guard checks array and nested path values", () => {
+  const ok = path.join(root, "in", "a");
+  const outside = path.join(tmp, "other", "win.ini");
+  assert.equal(decide(call("read_file", { Path: ok, Paths: [outside] }), policy()).decision, "deny");
+  assert.equal(decide(call("read_file", { Path: ok, Nested: { Path: outside } }), policy()).decision, "deny");
+  assert.equal(decide(call("read_file", { Path: ok, Paths: [ok, path.join(root, "out", "b")] }), policy()).decision, "allow");
+  assert.equal(decide(call("read_file", { Path: ok, Paths: null }), policy()).decision, "deny");
+  assert.equal(decide(call("read_file", { Path: ok, Dir: 5 }), policy()).decision, "deny");
+});
+
+test("guard checks path-looking values under unlabelled keys", () => {
+  const ok = path.join(root, "in", "a");
+  assert.equal(decide(call("read_file", { Path: ok, Target: path.join(tmp, "other", "win.ini") }), policy()).decision, "deny");
+  assert.equal(decide(call("read_file", { Path: ok, Target: "/etc/passwd" }), policy()).decision, "deny");
+  assert.equal(decide(call("read_file", { Path: ok, Target: "~/secret" }), policy()).decision, "deny");
+  assert.equal(decide(call("write_file", { Path: path.join(root, "out", "a"), Content: "see /etc/passwd and C:\\x" }), policy()).decision, "allow");
+});
+
+test("guard decodes file:// URIs and rejects foreign hosts", () => {
+  const fwd = root.replace(/\\/g, "/");
+  const uri = (p) => "file://" + (p.startsWith("/") ? "" : "/") + p;
+  assert.equal(decide(call("read_file", { Path: uri(fwd + "/in/%2e%2e/%2e%2e/x") }), policy()).decision, "deny");
+  assert.equal(decide(call("read_file", { Path: uri(fwd + "/in/a%20b.pdf") }), policy()).decision, "allow");
+  assert.equal(decide(call("read_file", { Path: uri(fwd + "/in/%zz") }), policy()).decision, "deny");
+  assert.equal(decide(call("read_file", { Path: "file://host/share/x" }), policy()).decision, "deny");
 });
 
 test("guard blocks commands, browser and unknown tools by default", () => {
