@@ -390,3 +390,166 @@ test("generated hooks.json runs the guard as agy runs it (path with a space)", (
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+// ---------- CLI: scripts/gemini.mjs ----------
+const CLI = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..", "scripts", "gemini.mjs");
+const FAKE_CLI = path.join(path.dirname(CLI), "..", "tests", "fixtures", "fake-agy.mjs");
+
+function cli(args, env = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-cli-"));
+  const log = path.join(home, "agy.log");
+  const r = spawnSync(process.execPath, [CLI, ...args], {
+    encoding: "utf8", cwd: env.CWD || home,
+    env: { ...process.env, SKILL_ROUTER_HOME: home, SKILL_ROUTER_AGY: FAKE_CLI, FAKE_AGY_LOG: log, ...env },
+  });
+  let json = null;
+  try { json = JSON.parse(r.stdout); } catch { /* not JSON */ }
+  const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+  return { ...r, json, calls, home, agyCall: calls.find((c) => c.args[0] === "-p") };
+}
+
+test("cli run research sends plan mode and the class model", () => {
+  const r = cli(["run", "--class", "research", "--prompt", "hi"]);
+  assert.equal(r.status, 0);
+  assert.equal(r.json.ok, true);
+  assert.equal(r.json.response, "done");
+  const a = r.agyCall.args;
+  assert.ok(a.includes("--mode") && a.includes("plan"));
+  assert.equal(a[a.indexOf("--model") + 1], "gemini-4-neon-medium");
+  assert.ok(!a.includes("--sandbox") && !a.includes("--add-dir"));
+});
+
+test("cli run document omits plan mode", () => {
+  const r = cli(["run", "--class", "document", "--prompt", "hi"]);
+  assert.ok(!r.agyCall.args.includes("--mode"));
+});
+
+test("cli run --model overrides the class model", () => {
+  const r = cli(["run", "--class", "research", "--prompt", "hi", "--model", "gemini-4-carbon-high"]);
+  assert.equal(r.agyCall.args[r.agyCall.args.indexOf("--model") + 1], "gemini-4-carbon-high");
+  assert.equal(r.json.model, "gemini-4-carbon-high");
+});
+
+test("cli run copies outputs without overwriting", () => {
+  const dest = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-dest-"));
+  fs.writeFileSync(path.join(dest, "result.txt"), "mine");
+  const r = cli(["run", "--class", "document", "--prompt", "hi", "--dest", dest], { FAKE_AGY_MODE: "write" });
+  assert.equal(fs.readFileSync(path.join(dest, "result.txt"), "utf8"), "mine");
+  assert.equal(fs.readFileSync(path.join(dest, "result-1.txt"), "utf8"), "result");
+  assert.ok(fs.existsSync(path.join(dest, "pic.jpg")));
+  assert.equal(r.json.files.length, 2);
+  fs.rmSync(dest, { recursive: true, force: true });
+});
+
+test("cli run reports truncation and a retry model", () => {
+  const q = cli(["run", "--class", "quick", "--prompt", "hi"], { FAKE_AGY_MODE: "denied" });
+  assert.equal(q.json.truncated, true);
+  assert.equal(q.json.suggestedRetry.model, "gemini-4-hydrogen-medium");
+  const d = cli(["run", "--class", "document", "--prompt", "hi"], { FAKE_AGY_MODE: "denied" });
+  assert.equal(d.json.truncated, true);
+  assert.equal(d.json.suggestedRetry, undefined);
+});
+
+test("cli run reports an agy error", () => {
+  const r = cli(["run", "--class", "research", "--prompt", "hi"], { FAKE_AGY_MODE: "error" });
+  assert.equal(r.status, 0);
+  assert.equal(r.json.ok, false);
+  assert.equal(r.json.error, "boom");
+});
+
+test("cli run refuses at zero quota and warns below 10%", () => {
+  const zero = cli(["run", "--class", "research", "--prompt", "hi"],
+    { FAKE_AGY_USAGE: "Gemini Models\tWeekly Limit Remaining\t0%\tx\nGemini Models\tFive Hour Limit Remaining\t50%\tx\n" });
+  assert.equal(zero.json.ok, false);
+  assert.equal(zero.json.error, "quota");
+  assert.equal(zero.agyCall, undefined);
+  const low = cli(["run", "--class", "research", "--prompt", "hi"],
+    { FAKE_AGY_USAGE: "Gemini Models\tWeekly Limit Remaining\t50%\tx\nGemini Models\tFive Hour Limit Remaining\t5%\tx\n" });
+  assert.equal(low.json.ok, true);
+  assert.equal(low.json.quotaLow, true);
+});
+
+test("cli quota is cached for 10 minutes", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-cli-"));
+  const log = path.join(home, "agy.log");
+  const env = { ...process.env, SKILL_ROUTER_HOME: home, SKILL_ROUTER_AGY: FAKE_CLI, FAKE_AGY_LOG: log };
+  for (let i = 0; i < 2; i++) spawnSync(process.execPath, [CLI, "run", "--class", "quick", "--prompt", "hi"], { env, cwd: home });
+  const calls = fs.readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(calls.filter((c) => c.args[0] === "usage").length, 1);
+  assert.equal(calls.filter((c) => c.args[0] === "-p").length, 2);
+});
+
+test("cli agy missing", () => {
+  const env = { SKILL_ROUTER_AGY: path.join(os.tmpdir(), "no-such-agy.mjs"), PATH: "" };
+  const s = cli(["status"], env);
+  assert.equal(s.status, 0);
+  assert.equal(s.json.error, "agy-missing");
+  assert.equal(s.json.installed, false);
+  const r = cli(["run", "--class", "quick", "--prompt", "hi"], env);
+  assert.equal(r.status, 0);
+  assert.equal(r.json.error, "agy-missing");
+});
+
+test("cli not logged in", () => {
+  const s = cli(["status"], { FAKE_AGY_USAGE_CODE: "1" });
+  assert.equal(s.json.loggedIn, false);
+  const r = cli(["run", "--class", "quick", "--prompt", "hi"], { FAKE_AGY_USAGE_CODE: "1" });
+  assert.equal(r.json.error, "not-logged-in");
+  const ok = cli(["status"]);
+  assert.equal(ok.json.loggedIn, true);
+  assert.equal(ok.json.quota.weekly, 100);
+});
+
+test("cli bad usage and handled errors", () => {
+  const r = cli(["run", "--class", "quick"]);
+  assert.equal(r.status, 1);
+  assert.ok(r.stderr.length > 0);
+  const u = cli(["run", "--class", "nope", "--prompt", "x"]);
+  assert.equal(u.status, 0);
+  assert.equal(u.json.error, "unknown class: nope");
+  const f = cli(["run", "--class", "quick", "--prompt", "x", "--files", "no-such-file.pdf"]);
+  assert.equal(f.status, 0);
+  assert.match(f.json.error, /^input not found: /);
+});
+
+test("cli run reads @file prompts and stages files", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-cli-"));
+  fs.writeFileSync(path.join(home, "p.txt"), "PROMPT-FROM-FILE");
+  fs.writeFileSync(path.join(home, "a.txt"), "a");
+  const r = cli(["run", "--class", "read", "--prompt", "@p.txt", "--files", "a.txt"], { CWD: home });
+  assert.ok(r.agyCall.args[1].includes("PROMPT-FROM-FILE"));
+  assert.ok(r.agyCall.args[1].includes("a.txt"));
+});
+
+test("cli always refuses document", () => {
+  const d = cli(["always", "--class", "document"]);
+  assert.equal(d.json.ok, false);
+  assert.equal(d.json.error, "document jobs always ask");
+  const r = cli(["always", "--class", "research"]);
+  assert.deepEqual(r.json.always, ["research"]);
+});
+
+test("cli learn then caps shows it", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-cli-"));
+  const env = { ...process.env, SKILL_ROUTER_HOME: home, SKILL_ROUTER_AGY: FAKE_CLI };
+  const l = spawnSync(process.execPath, [CLI, "learn", "--class", "read", "--job", "translate a poem", "--result", "ok", "--note", "n"], { env, encoding: "utf8" });
+  assert.equal(JSON.parse(l.stdout).capability.job, "translate a poem");
+  const c = JSON.parse(spawnSync(process.execPath, [CLI, "caps"], { env, encoding: "utf8" }).stdout);
+  assert.ok(c.capabilities.some((x) => x.job === "translate a poem" && x.status === "verified"));
+});
+
+test("cli install-answer stores the answer", () => {
+  const r = cli(["install-answer", "yes"]);
+  assert.equal(r.json.install.answer, "yes");
+  assert.ok(r.json.install.at);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(r.home, "gemini.json"), "utf8")).install.answer, "yes");
+});
+
+test("cli job folder is removed after run, --keep keeps it", () => {
+  const a = cli(["run", "--class", "quick", "--prompt", "hi"]);
+  assert.equal(a.json.jobDir, undefined);
+  assert.ok(!fs.existsSync(a.agyCall.cwd));
+  const b = cli(["run", "--class", "quick", "--prompt", "hi", "--keep"]);
+  assert.ok(fs.existsSync(b.json.jobDir));
+  fs.rmSync(b.json.jobDir, { recursive: true, force: true });
+});
