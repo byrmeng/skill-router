@@ -1,0 +1,79 @@
+// Run: npm test
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { decide } from "../scripts/gemini/guard.mjs";
+
+const GUARD = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..", "scripts", "gemini", "guard.mjs");
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "skill-router-gemini-"));
+const root = path.join(tmp, "job");
+const policy = (extra = {}) => ({ root, read: ["in", "out"], write: ["out"], allowTools: [], subagentTypes: [], ...extra });
+const call = (name, args) => ({ name, args });
+
+test("guard allows reads in in/ and writes in out/", () => {
+  assert.equal(decide(call("read_file", { Path: path.join(root, "in", "a.pdf") }), policy()).decision, "allow");
+  assert.equal(decide(call("write_file", { Path: path.join(root, "out", "b.txt"), Content: "x" }), policy()).decision, "allow");
+});
+
+test("guard denies writes to in/ and anything outside", () => {
+  assert.equal(decide(call("write_file", { Path: path.join(root, "in", "x") }), policy()).decision, "deny");
+  assert.equal(decide(call("read_file", { Path: path.join(tmp, "other", "secret.txt") }), policy()).decision, "deny");
+});
+
+test("guard normalises Windows spellings", { skip: process.platform !== "win32" }, () => {
+  const fwd = path.join(root, "in", "a.pdf").replace(/\\/g, "/");
+  assert.equal(decide(call("read_file", { Path: `file:///${fwd}` }), policy()).decision, "allow");
+  assert.equal(decide(call("read_file", { Path: fwd.toUpperCase() }), policy()).decision, "allow");
+  assert.equal(decide(call("read_file", { Path: fwd.toLowerCase() }), policy()).decision, "allow");
+});
+
+test("guard denies traversal and prefix siblings", () => {
+  assert.equal(decide(call("read_file", { Path: path.join(root, "in", "..", "..", "secret.txt") }), policy()).decision, "deny");
+  assert.equal(decide(call("read_file", { Path: path.join(root + "-evil", "in", "a") }), policy()).decision, "deny");
+});
+
+test("guard blocks commands, browser and unknown tools by default", () => {
+  for (const name of ["run_command", "browser_click_element", "call_mcp_tool", "some_new_tool"]) {
+    const r = decide(call(name, { CommandLine: "dir" }), policy());
+    assert.equal(r.decision, "deny");
+    assert.equal(r.reason, `not allowed for this job: ${name}`);
+  }
+  assert.equal(decide(call("finish", {}), policy()).decision, "allow");
+});
+
+test("guard allows image-generator subagent only when policy says so", () => {
+  const p = policy({ allowTools: ["invoke_subagent"], subagentTypes: ["image-generator"] });
+  assert.equal(decide(call("invoke_subagent", { TypeName: "image-generator", Prompt: "x" }), p).decision, "allow");
+  assert.equal(decide(call("invoke_subagent", { TypeName: "self" }), p).decision, "deny");
+  assert.equal(decide(call("invoke_subagent", { TypeName: "image-generator" }), policy()).decision, "deny");
+});
+
+test("guard read tool without a path is denied", () => {
+  assert.equal(decide(call("read_file", {}), policy()).decision, "deny");
+  assert.equal(decide(call("write_file", { Content: "x" }), policy()).decision, "deny");
+});
+
+test("guard CLI fails closed", () => {
+  const dir = fs.mkdtempSync(path.join(tmp, "agents-"));
+  fs.writeFileSync(path.join(dir, "guard-policy.json"), "{not json");
+  const r = spawnSync(process.execPath, [GUARD], { cwd: dir, input: JSON.stringify({ toolCall: call("finish", {}) }), encoding: "utf8" });
+  const res = JSON.parse(r.stdout);
+  assert.equal(res.decision, "deny");
+  assert.match(res.reason, /^guard error: /);
+});
+
+test("guard CLI logs decisions to <root>/guard.log", () => {
+  const job = fs.mkdtempSync(path.join(tmp, "job-"));
+  const dir = path.join(job, ".agents");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "guard-policy.json"), JSON.stringify({ ...policy(), root: job }));
+  const r = spawnSync(process.execPath, [GUARD], { cwd: dir, input: JSON.stringify({ toolCall: call("run_command", { CommandLine: "dir" }) }), encoding: "utf8" });
+  assert.equal(JSON.parse(r.stdout).decision, "deny");
+  const line = JSON.parse(fs.readFileSync(path.join(job, "guard.log"), "utf8").trim());
+  assert.equal(line.name, "run_command");
+  assert.equal(line.decision, "deny");
+});
