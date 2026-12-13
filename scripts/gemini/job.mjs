@@ -56,7 +56,9 @@ export function collectOutputs(job, dest) {
   const copied = [];
   const walk = (dir, rel) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      // Dirent reports symlinks/junctions as neither file nor directory: skip them and anything else irregular.
       if (e.isDirectory()) { walk(path.join(dir, e.name), path.join(rel, e.name)); continue; }
+      if (!e.isFile()) continue;
       const targetDir = path.join(dest, rel);
       fs.mkdirSync(targetDir, { recursive: true });
       const target = freeName(targetDir, e.name);

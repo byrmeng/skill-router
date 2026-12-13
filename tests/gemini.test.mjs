@@ -332,3 +332,28 @@ test("isTruncated table", () => {
 });
 
 test.after(() => fs.rmSync(jobSrc, { recursive: true, force: true }));
+
+test("collectOutputs skips symlinks", (t) => {
+  const job = makeJob("research", jobCfg(), []);
+  const dest = fs.mkdtempSync(path.join(os.tmpdir(), "skill-router-dest-"));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "skill-router-outside-"));
+  try {
+    fs.writeFileSync(path.join(outside, "secret.txt"), "secret");
+    fs.writeFileSync(path.join(job.outDir, "real.txt"), "ok");
+    try {
+      fs.symlinkSync(path.join(outside, "secret.txt"), path.join(job.outDir, "link.txt"), "file");
+      fs.symlinkSync(path.join(outside, "missing.txt"), path.join(job.outDir, "dangling.txt"), "file");
+      fs.symlinkSync(outside, path.join(job.outDir, "dirlink"), "junction");
+    } catch (e) {
+      if (e.code === "EPERM") return t.skip("symlinks need privileges");
+      throw e;
+    }
+    const got = collectOutputs(job, dest);
+    assert.deepEqual(got.map((p) => path.basename(p)), ["real.txt"]);
+    assert.deepEqual(fs.readdirSync(dest), ["real.txt"]);
+  } finally {
+    removeJob(job);
+    fs.rmSync(dest, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
