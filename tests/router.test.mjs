@@ -30,7 +30,8 @@ function sandbox() {
   fs.mkdirSync(path.join(project, ".git"), { recursive: true });
   fs.mkdirSync(path.join(project, ".claude"), { recursive: true });
   fs.writeFileSync(path.join(project, "index.ts"), "");
-  const env = { ...process.env, CLAUDE_CONFIG_DIR: claude, SKILL_ROUTER_HOME: path.join(base, "home") };
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: claude, SKILL_ROUTER_HOME: path.join(base, "home"),
+    SKILL_ROUTER_AGY: path.join(base, "no-such-agy") }; // not installed unless a test points it at a real file
   const run = (...args) => JSON.parse(execFileSync(process.execPath, [ROUTER, ...args], { env, encoding: "utf8" }) || "null");
   const raw = (...args) => execFileSync(process.execPath, [ROUTER, ...args], { env, encoding: "utf8" });
   return { base, claude, project, run, raw, env };
@@ -89,11 +90,11 @@ test("apply with --plugins keeps the plugin and re-apply replaces the previous p
 });
 
 test("hook suggests categorizing and a profile, then only gives the playbook", () => {
-  const { run, project, base } = sandbox();
+  const s = sandbox();
+  const { run, project, base } = s;
   const input = JSON.stringify({ cwd: project });
   const exec = () => execFileSync(process.execPath, [ROUTER, "hook"], {
-    env: { ...process.env, CLAUDE_CONFIG_DIR: path.join(base, "claude"), SKILL_ROUTER_HOME: path.join(base, "home") },
-    input, encoding: "utf8" });
+    env: s.env, input, encoding: "utf8" });
   const first = JSON.parse(exec()).hookSpecificOutput.additionalContext;
   assert.match(first, /not yet categorized/);
   assert.match(first, /no skill profile/);
@@ -253,4 +254,49 @@ test("scan does not rewrite an unchanged catalog; reset does not create a missin
   fs.rmSync(path.join(s.project, ".claude", "settings.local.json"));
   s.run("reset", s.project);
   assert.equal(fs.existsSync(path.join(s.project, ".claude", "settings.local.json")), false);
+});
+
+// ---------- agy (Gemini CLI) integration ----------
+const hookText = (s) => {
+  const o = execFileSync(process.execPath, [ROUTER, "hook"], { env: s.env, input: JSON.stringify({ cwd: s.project }), encoding: "utf8" });
+  return o ? JSON.parse(o).hookSpecificOutput.additionalContext : "";
+};
+const withAgy = (s) => {
+  const f = path.join(s.base, "fake-agy");
+  fs.writeFileSync(f, "");
+  s.env.SKILL_ROUTER_AGY = f;
+  return f;
+};
+
+test("scan records agy presence", () => {
+  const s = sandbox();
+  s.run("scan");
+  const catPath = path.join(s.base, "home", "catalog.json");
+  assert.deepEqual(JSON.parse(fs.readFileSync(catPath, "utf8")).externalTools, { agy: { installed: false, path: null } });
+  const f = withAgy(s);
+  s.run("scan");
+  const cat = JSON.parse(fs.readFileSync(catPath, "utf8"));
+  assert.equal(cat.externalTools.agy.installed, true);
+  assert.equal(cat.externalTools.agy.path, f);
+});
+
+test("hook mentions the gemini skill when agy is installed", () => {
+  const s = sandbox();
+  withAgy(s);
+  assert.match(hookText(s), /agy \(Gemini CLI\) is installed.*gemini skill/);
+});
+
+test("hook offers agy install once", () => {
+  const s = sandbox();
+  assert.match(hookText(s), /offer to install agy/);
+  assert.doesNotMatch(hookText(s), /offer to install agy/);
+  const st = JSON.parse(fs.readFileSync(path.join(s.base, "home", "gemini.json"), "utf8"));
+  assert.ok(st.install.offeredAt);
+});
+
+test("hook says nothing about agy after a no", () => {
+  const s = sandbox();
+  fs.mkdirSync(path.join(s.base, "home"), { recursive: true });
+  fs.writeFileSync(path.join(s.base, "home", "gemini.json"), JSON.stringify({ install: { answer: "no" } }));
+  assert.doesNotMatch(hookText(s), /agy/);
 });

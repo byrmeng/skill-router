@@ -7,6 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { findAgy } from "./gemini/agy.mjs";
+import { loadState, saveState } from "./gemini/store.mjs";
 
 const HOME = os.homedir();
 const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, ".claude");
@@ -153,7 +155,8 @@ export function inventory() {
 function refreshCatalog() {
   const old = readJson(CATALOG, { items: {} });
   const { items, plugins } = inventory();
-  const next = { updatedAt: new Date().toISOString(), plugins, items: {} };
+  const agy = findAgy();
+  const next = { updatedAt: new Date().toISOString(), plugins, externalTools: { agy: { installed: !!agy, path: agy } }, items: {} };
   for (const it of items) {
     const prev = old.items?.[it.id];
     const keep = prev && prev.categorizedHash === it.hash
@@ -494,6 +497,21 @@ function growthMessages(root, mode) {
 }
 
 // ---------- session hook ----------
+// One line about agy (Gemini CLI): a pointer when installed, a one-time install offer when not.
+function geminiMessage(catalog) {
+  if (catalog.externalTools?.agy?.installed) {
+    return "skill-router: agy (Gemini CLI) is installed. For web research, reading PDFs/images/video, generating images or documents, " +
+      "or a second opinion on code, consider the gemini skill: ask the user first, one line.";
+  }
+  const state = loadState();
+  if (state.install?.answer || state.install?.offeredAt) return null;
+  try {
+    saveState({ ...state, install: { ...state.install, offeredAt: new Date().toISOString() } });
+  } catch { return null; } // could not remember the offer: stay quiet rather than repeat it every session
+  return "skill-router: once, at a natural point, offer to install agy (Google's Antigravity CLI) so Claude can hand research, media and image jobs " +
+    "to the user's Gemini subscription; see the gemini skill. Record the answer with the gemini install-answer command.";
+}
+
 function hook() {
   let input = {};
   try { input = JSON.parse(fs.readFileSync(0, "utf8") || "{}"); } catch {}
@@ -517,6 +535,10 @@ function hook() {
   }
   if (hasProfile && cfg.growth !== "off") msgs.push(...growthMessages(root, cfg.growth));
   if (hasProfile && cfg.playbook !== false) { const pb = playbook(root); if (pb) msgs.push(pb); }
+  try {
+    const g = geminiMessage(catalog);
+    if (g) msgs.push(g);
+  } catch {}
   if (!msgs.length) return;
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: msgs.join("\n") } }));
 }
