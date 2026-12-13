@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { decide } from "../scripts/gemini/guard.mjs";
 import { findAgy, runAgy, parseResult, parseUsage } from "../scripts/gemini/agy.mjs";
 import { geminiFile, loadState, saveState, classConfig, capabilities, learn, nextModel } from "../scripts/gemini/store.mjs";
+import { makeJob, buildPrompt, collectOutputs, isTruncated, removeJob } from "../scripts/gemini/job.mjs";
 
 const GUARD = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..", "scripts", "gemini", "guard.mjs");
 
@@ -251,3 +252,83 @@ test("state survives a round trip", () => {
     assert.equal(loadState().learned[0].job, "x");
   });
 });
+
+// ---- job folder ----
+const jobCfg = (extra = {}) => ({ model: "m", mode: "plan", allowTools: ["web_search"], subagentTypes: [], commands: false, ...extra });
+const jobSrc = fs.mkdtempSync(path.join(os.tmpdir(), "skill-router-jobsrc-"));
+const jobFile = (name, body = "x") => { const p = path.join(jobSrc, name); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, body); return p; };
+
+test("makeJob stages only the given files and writes hook + policy", () => {
+  const a = jobFile("a.txt"), b = jobFile("sub/a.txt", "y");
+  const job = makeJob("research", jobCfg(), [a, b]);
+  try {
+    assert.deepEqual(fs.readdirSync(job.inDir).sort(), ["a-1.txt", "a.txt"]);
+    assert.equal(job.staged.length, 2);
+    assert.ok(fs.existsSync(job.outDir));
+    const pol = JSON.parse(fs.readFileSync(path.join(job.root, ".agents", "guard-policy.json"), "utf8"));
+    assert.equal(pol.root, job.root);
+    assert.deepEqual(pol.read, ["in", "out"]);
+    assert.deepEqual(pol.write, ["out"]);
+    assert.deepEqual(pol.allowTools, ["web_search"]);
+    assert.deepEqual(pol.subagentTypes, []);
+    const hooks = JSON.parse(fs.readFileSync(path.join(job.root, ".agents", "hooks.json"), "utf8"));
+    const cmd = hooks["skill-router-guard"].PreToolUse[0].hooks[0].command;
+    assert.ok(cmd.includes("guard.mjs"));
+    assert.ok(cmd.startsWith(`"${process.execPath}" "`) && cmd.endsWith('"'));
+  } finally { removeJob(job); }
+  assert.ok(!fs.existsSync(job.root));
+});
+
+test("makeJob throws on missing input", () => {
+  assert.throws(() => makeJob("research", jobCfg(), [path.join(jobSrc, "nope.txt")]), /input not found: /);
+});
+
+test("buildPrompt forbids commands unless the class allows them", () => {
+  const job = makeJob("research", jobCfg(), [jobFile("p.txt")]);
+  try {
+    assert.match(buildPrompt(jobCfg(), job, "do it"), /do not run shell commands/i);
+    assert.doesNotMatch(buildPrompt(jobCfg({ commands: true }), job, "do it"), /do not run shell commands/i);
+    assert.ok(buildPrompt(jobCfg(), job, "do it").includes("p.txt"));
+    assert.ok(buildPrompt(jobCfg(), job, "do it").endsWith("do it"));
+  } finally { removeJob(job); }
+});
+
+test("buildPrompt moves long prompts to in/task.md", () => {
+  const job = makeJob("research", jobCfg(), []);
+  try {
+    const long = "z".repeat(8001);
+    const p = buildPrompt(jobCfg(), job, long);
+    assert.equal(fs.readFileSync(path.join(job.inDir, "task.md"), "utf8"), long);
+    assert.ok(p.includes("task.md"));
+    assert.ok(!p.includes(long));
+  } finally { removeJob(job); }
+});
+
+test("collectOutputs never overwrites", () => {
+  const job = makeJob("research", jobCfg(), []);
+  const dest = fs.mkdtempSync(path.join(os.tmpdir(), "skill-router-dest-"));
+  try {
+    fs.writeFileSync(path.join(job.outDir, "result.txt"), "new");
+    fs.mkdirSync(path.join(job.outDir, "d"));
+    fs.writeFileSync(path.join(job.outDir, "d", "n.txt"), "n");
+    fs.writeFileSync(path.join(dest, "result.txt"), "old");
+    const got = collectOutputs(job, dest);
+    assert.equal(fs.readFileSync(path.join(dest, "result.txt"), "utf8"), "old");
+    assert.equal(fs.readFileSync(path.join(dest, "result-1.txt"), "utf8"), "new");
+    assert.equal(fs.readFileSync(path.join(dest, "d", "n.txt"), "utf8"), "n");
+    assert.equal(got.length, 2);
+  } finally { removeJob(job); fs.rmSync(dest, { recursive: true, force: true }); }
+});
+
+test("isTruncated table", () => {
+  const ok = (extra) => ({ status: "SUCCESS", response: "line one\nline two\nline three", deniedActions: [], ...extra });
+  assert.equal(isTruncated(ok()), false);
+  assert.equal(isTruncated(ok({ deniedActions: [{}] })), true);
+  assert.equal(isTruncated(ok({ response: "  \n" })), true);
+  assert.equal(isTruncated(ok({ response: "Let me read the files now." })), true);
+  assert.equal(isTruncated(ok({ response: "Dosyayı okuyacağım" })), true);
+  assert.equal(isTruncated(ok({ status: "ERROR", reason: "print_timeout" })), true);
+  assert.equal(isTruncated(ok({ status: "ERROR", reason: "other" })), false);
+});
+
+test.after(() => fs.rmSync(jobSrc, { recursive: true, force: true }));
