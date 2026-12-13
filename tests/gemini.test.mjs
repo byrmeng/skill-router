@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { decide } from "../scripts/gemini/guard.mjs";
+import { findAgy, runAgy, parseResult, parseUsage } from "../scripts/gemini/agy.mjs";
 
 const GUARD = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..", "scripts", "gemini", "guard.mjs");
 
@@ -104,4 +105,66 @@ test("guard CLI logs decisions to <root>/guard.log", () => {
   const line = JSON.parse(fs.readFileSync(path.join(job, "guard.log"), "utf8").trim());
   assert.equal(line.name, "run_command");
   assert.equal(line.decision, "deny");
+});
+
+// ---- agy runner ----
+const FAKE = path.join(path.dirname(GUARD), "..", "..", "tests", "fixtures", "fake-agy.mjs");
+const withEnv = (vars, fn) => {
+  const old = {};
+  for (const k of Object.keys(vars)) { old[k] = process.env[k]; process.env[k] = vars[k]; }
+  try { return fn(); } finally { for (const k of Object.keys(old)) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } }
+};
+
+test("parseResult reads success JSON", () => {
+  const r = parseResult({ code: 0, stdout: 'noise\n{"status":"SUCCESS","response":"hi","usage":{"a":1}}\n', stderr: "" });
+  assert.equal(r.status, "SUCCESS");
+  assert.equal(r.response, "hi");
+  assert.deepEqual(r.deniedActions, []);
+  assert.deepEqual(r.usage, { a: 1 });
+});
+
+test("parseResult reads AGY_ERROR from stderr", () => {
+  const r = parseResult({ code: 3, stdout: "", stderr: 'error: x\nAGY_ERROR: {"short_error":"boom","reason":"x"}\n' });
+  assert.equal(r.status, "ERROR");
+  assert.equal(r.error, "boom");
+  assert.equal(r.reason, "x");
+});
+
+test("parseResult with no output", () => {
+  const r = parseResult({ code: 1, stdout: "", stderr: "" });
+  assert.equal(r.status, "ERROR");
+  assert.equal(r.error, "no output");
+});
+
+test("parseResult maps denied_actions and timeout reason", () => {
+  const d = parseResult({ stdout: '{"status":"SUCCESS","response":"r","denied_actions":[{"action":"command"}]}', stderr: "" });
+  assert.deepEqual(d.deniedActions, [{ action: "command" }]);
+  const r = withEnv({ FAKE_AGY_MODE: "timeout" }, () => runAgy(FAKE, ["-p", "x"], { cwd: tmp, timeoutMs: 20000 }));
+  assert.equal(parseResult(r).reason, "print_timeout");
+});
+
+test("parseUsage reads both Gemini windows", () => {
+  const text = "Gemini Models\tWeekly Limit Remaining\t100%\t2026-12-20T18:28:26Z\nGemini Models\tFive Hour Limit Remaining\t7%\t2026-12-13T23:00:00Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t";
+  assert.deepEqual(parseUsage(text), { weekly: 100, fiveHour: 7 });
+  assert.deepEqual(parseUsage(""), { weekly: null, fiveHour: null });
+});
+
+test("findAgy prefers SKILL_ROUTER_AGY", () => {
+  assert.equal(findAgy({ SKILL_ROUTER_AGY: FAKE, PATH: "" }), FAKE);
+});
+
+test("findAgy returns null when nothing exists", () => {
+  const empty = path.join(tmp, "empty");
+  fs.mkdirSync(empty, { recursive: true });
+  assert.equal(findAgy({ PATH: "", LOCALAPPDATA: empty, HOME: empty, USERPROFILE: empty }), null);
+});
+
+test("runAgy passes prompt bytes unchanged", () => {
+  const log = path.join(tmp, "agy.log");
+  const prompt = 'a "b" %PATH% & ç ğ\nline2';
+  const r = withEnv({ FAKE_AGY_LOG: log, FAKE_AGY_MODE: "ok" }, () => runAgy(FAKE, ["-p", prompt], { cwd: tmp, timeoutMs: 20000 }));
+  assert.equal(r.code, 0);
+  assert.equal(r.timedOut, false);
+  const logged = JSON.parse(fs.readFileSync(log, "utf8").trim().split("\n").pop());
+  assert.equal(logged.args[1], prompt);
 });

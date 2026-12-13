@@ -1,0 +1,38 @@
+// Fake agy for tests. Behaviour is chosen with FAKE_AGY_MODE.
+import fs from "node:fs";
+import path from "node:path";
+
+const args = process.argv.slice(2);
+if (process.env.FAKE_AGY_LOG) {
+  fs.appendFileSync(process.env.FAKE_AGY_LOG, JSON.stringify({ args, cwd: process.cwd() }) + "\n");
+}
+
+if (args[0] === "usage") {
+  const dflt = "Gemini Models\tWeekly Limit Remaining\t100%\t2026-12-20T18:28:26Z\nGemini Models\tFive Hour Limit Remaining\t100%\t2026-12-13T23:00:00Z\n";
+  process.stdout.write(process.env.FAKE_AGY_USAGE ?? dflt);
+  process.exit(Number(process.env.FAKE_AGY_USAGE_CODE || 0));
+}
+
+const mode = process.env.FAKE_AGY_MODE || "ok";
+const ok = (extra = {}) => {
+  console.log(JSON.stringify({ status: "SUCCESS", response: process.env.FAKE_AGY_RESPONSE || "done", usage: {}, ...extra }));
+  process.exit(0);
+};
+
+if (mode === "denied") ok({ response: "I will now run it.", denied_actions: [{ action: "command" }] });
+if (mode === "error") {
+  console.error('AGY_ERROR: {"short_error":"boom","reason":"x"}');
+  process.exit(3);
+}
+if (mode === "timeout") {
+  console.error('AGY_ERROR: {"short_error":"print timeout","reason":"print_timeout"}');
+  console.log(JSON.stringify({ status: "ERROR", response: "", finished_reason: "print_timeout" }));
+  process.exit(3);
+}
+if (mode === "write") {
+  const out = path.join(process.cwd(), "out");
+  fs.mkdirSync(out, { recursive: true });
+  fs.writeFileSync(path.join(out, "result.txt"), "result");
+  fs.writeFileSync(path.join(out, "pic.jpg"), "jpg");
+}
+ok();
