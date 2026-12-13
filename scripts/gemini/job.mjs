@@ -31,7 +31,11 @@ export function makeJob(cls, cfg, files) {
   });
   const policy = { root, read: ["in", "out"], write: ["out"], allowTools: cfg.allowTools, subagentTypes: cfg.subagentTypes || [] };
   fs.writeFileSync(path.join(agents, "guard-policy.json"), JSON.stringify(policy, null, 2));
-  const hooks = { "skill-router-guard": { PreToolUse: [{ matcher: "*", hooks: [{ command: `"${process.execPath}" "${GUARD}"`, timeout: 10 }] }] } };
+  // Bare `cmd /c` strips the first and last quote when a command starts with a quote and has more than two,
+  // so on Windows the whole command gets one extra pair of quotes. sh -c takes the plain form.
+  const plain = `"${process.execPath}" "${GUARD}"`;
+  const command = process.platform === "win32" ? `"${plain}"` : plain;
+  const hooks = { "skill-router-guard": { PreToolUse: [{ matcher: "*", hooks: [{ command, timeout: 10 }] }] } };
   fs.writeFileSync(path.join(agents, "hooks.json"), JSON.stringify(hooks, null, 2));
   return { root, inDir, outDir, staged };
 }

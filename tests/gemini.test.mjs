@@ -274,7 +274,8 @@ test("makeJob stages only the given files and writes hook + policy", () => {
     const hooks = JSON.parse(fs.readFileSync(path.join(job.root, ".agents", "hooks.json"), "utf8"));
     const cmd = hooks["skill-router-guard"].PreToolUse[0].hooks[0].command;
     assert.ok(cmd.includes("guard.mjs"));
-    assert.ok(cmd.startsWith(`"${process.execPath}" "`) && cmd.endsWith('"'));
+    const inner = process.platform === "win32" ? cmd.slice(1, -1) : cmd;
+    assert.ok(inner.startsWith(`"${process.execPath}" "`) && inner.endsWith('"'));
   } finally { removeJob(job); }
   assert.ok(!fs.existsSync(job.root));
 });
@@ -355,5 +356,37 @@ test("collectOutputs skips symlinks", (t) => {
     removeJob(job);
     fs.rmSync(dest, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("generated hooks.json runs the guard as agy runs it (path with a space)", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "skill router sp-"));
+  const saved = { TMP: process.env.TMP, TEMP: process.env.TEMP, TMPDIR: process.env.TMPDIR };
+  Object.assign(process.env, { TMP: base, TEMP: base, TMPDIR: base });
+  const other = path.join(jobSrc, "other.txt");
+  fs.writeFileSync(other, "o");
+  let job;
+  try {
+    job = makeJob("research", jobCfg(), [jobFile("inside.txt")]);
+    assert.ok(job.root.includes(" "), "job root should contain a space");
+    const agents = path.join(job.root, ".agents");
+    const command = JSON.parse(fs.readFileSync(path.join(agents, "hooks.json"), "utf8"))["skill-router-guard"].PreToolUse[0].hooks[0].command;
+    const run = (filePath) => {
+      const input = JSON.stringify({ toolCall: { name: "read_file", args: { Path: filePath } } });
+      const opts = { cwd: agents, input, encoding: "utf8", timeout: 20000 };
+      const r = process.platform === "win32"
+        ? spawnSync("cmd.exe", ["/c", command], { ...opts, windowsVerbatimArguments: true })
+        : spawnSync("sh", ["-c", command], opts);
+      assert.equal(r.status, 0, `hook exited ${r.status}: ${r.stderr}`);
+      return JSON.parse(r.stdout);
+    };
+    assert.equal(run(other).decision, "deny");
+    assert.equal(run(job.staged[0]).decision, "allow");
+    const log = fs.readFileSync(path.join(job.root, "guard.log"), "utf8").trim().split("\n");
+    assert.equal(log.length, 2);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (job) removeJob(job);
+    fs.rmSync(base, { recursive: true, force: true });
   }
 });
