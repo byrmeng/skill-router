@@ -3,6 +3,7 @@
 // cwd = <job>/.agents, reads guard-policy.json, and confines the agent to the
 // job folder. Fails closed. Zero dependencies. Node 18+.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -65,13 +66,24 @@ function confined(args, folders, policy) {
   }
 }
 
-export function decide(toolCall, policy) {
+// agy keeps plan artifacts in a per-conversation folder under ~/.gemini and reports it in the hook payload.
+// Trust it only when it is an absolute path strictly inside ~/.gemini.
+export function artifactDir(dir) {
+  if (typeof dir !== "string" || !path.isAbsolute(dir)) return null;
+  const base = norm(path.join(os.homedir(), ".gemini"), "/");
+  const d = norm(dir, "/");
+  return d !== base && inside(d, base) ? path.resolve(dir) : null;
+}
+
+export function decide(toolCall, policy, artifactDirectoryPath) {
   const { name, args } = toolCall || {};
   const root = path.resolve(policy.root);
+  const extra = artifactDir(artifactDirectoryPath);
   const p = { ...policy, root };
+  if (extra) { p.read = [...(policy.read || []), extra]; p.write = [...(policy.write || []), extra]; }
   if (ALWAYS.includes(name)) return allow();
-  if (READ_TOOLS.includes(name)) return confined(args, policy.read || [], p);
-  if (WRITE_TOOLS.includes(name)) return confined(args, policy.write || [], p);
+  if (READ_TOOLS.includes(name)) return confined(args, p.read || [], p);
+  if (WRITE_TOOLS.includes(name)) return confined(args, p.write || [], p);
   const allowed = (policy.allowTools || []).includes(name);
   if (name === "invoke_subagent") {
     return allowed && (policy.subagentTypes || []).includes(args?.TypeName) ? allow() : deny(`subagent not allowed: ${args?.TypeName}`);
@@ -84,9 +96,17 @@ function main() {
   let log = null;
   try {
     const policy = JSON.parse(fs.readFileSync(path.join(process.cwd(), "guard-policy.json"), "utf8"));
-    const { toolCall } = JSON.parse(fs.readFileSync(0, "utf8"));
-    result = decide(toolCall, policy);
-    log = { file: path.join(policy.root, "guard.log"), entry: { name: toolCall?.name, args: toolCall?.args, ...result } };
+    const payload = JSON.parse(fs.readFileSync(0, "utf8"));
+    const { toolCall } = payload;
+    const file = path.join(policy.root, "guard.log");
+    if (payload.hookEventName === "SessionStart" || !toolCall) {
+      // Proof for the helper that agy really runs this hook.
+      result = {};
+      log = { file, entry: { event: "session-start", artifactDirectoryPath: payload.artifactDirectoryPath } };
+    } else {
+      result = decide(toolCall, policy, payload.artifactDirectoryPath);
+      log = { file, entry: { name: toolCall.name, args: toolCall.args, ...result } };
+    }
   } catch (e) {
     result = deny(`guard error: ${e.message}`);
   }

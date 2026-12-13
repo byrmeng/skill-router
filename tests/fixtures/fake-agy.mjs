@@ -1,6 +1,7 @@
 // Fake agy for tests. Behaviour is chosen with FAKE_AGY_MODE.
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 
 const args = process.argv.slice(2);
 if (process.env.FAKE_AGY_LOG) {
@@ -11,6 +12,17 @@ if (args[0] === "usage") {
   const dflt = "Gemini Models\tWeekly Limit Remaining\t100%\t2026-12-20T18:28:26Z\nGemini Models\tFive Hour Limit Remaining\t100%\t2026-12-13T23:00:00Z\n";
   process.stdout.write(process.env.FAKE_AGY_USAGE ?? dflt);
   process.exit(Number(process.env.FAKE_AGY_USAGE_CODE || 0));
+}
+
+// Like agy: run the job's hooks through a shell (SessionStart, then one PreToolUse read of an input file).
+if (process.env.FAKE_AGY_HOOKS === "1") {
+  const agents = path.join(process.cwd(), ".agents");
+  const hooks = JSON.parse(fs.readFileSync(path.join(agents, "hooks.json"), "utf8"))["skill-router-guard"];
+  const fire = (command, payload) => spawnSync(command, { shell: true, cwd: agents, input: JSON.stringify(payload), encoding: "utf8" });
+  fire(hooks.SessionStart[0].command, { hookEventName: "SessionStart", artifactDirectoryPath: process.env.FAKE_AGY_ARTIFACT_DIR });
+  const inDir = path.join(process.cwd(), "in");
+  const first = fs.existsSync(inDir) ? fs.readdirSync(inDir)[0] : null;
+  if (first) fire(hooks.PreToolUse[0].hooks[0].command, { hookEventName: "PreToolUse", toolCall: { name: "read_file", args: { Path: path.join(inDir, first) } } });
 }
 
 const mode = process.env.FAKE_AGY_MODE || "ok";
@@ -28,6 +40,11 @@ if (mode === "timeout") {
   console.error('AGY_ERROR: {"short_error":"print timeout","reason":"print_timeout"}');
   console.log(JSON.stringify({ status: "ERROR", response: "", finished_reason: "print_timeout" }));
   process.exit(3);
+}
+if (mode === "artifact") {
+  fs.mkdirSync(process.env.FAKE_AGY_ARTIFACT_DIR, { recursive: true });
+  fs.writeFileSync(path.join(process.env.FAKE_AGY_ARTIFACT_DIR, "plane.jpg"), "jpg");
+  fs.writeFileSync(path.join(process.env.FAKE_AGY_ARTIFACT_DIR, "notes.md"), "md");
 }
 if (mode === "write") {
   const out = path.join(process.cwd(), "out");

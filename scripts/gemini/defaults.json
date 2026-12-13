@@ -5,12 +5,12 @@
     "quick": { "model": "gemini-4-hydrogen-low", "mode": "plan", "allowTools": ["search_web"], "commands": false },
     "deep": { "model": "gemini-4-carbon-high", "mode": "plan", "allowTools": ["search_web"], "commands": false },
     "code": { "model": "gemini-4-neon-high", "mode": "plan", "allowTools": [], "commands": false },
-    "image": { "model": "gemini-4-hydrogen-medium", "mode": "default", "allowTools": ["generate_image", "invoke_subagent"], "subagentTypes": ["image-generator"], "commands": false },
+    "image": { "model": "gemini-4-hydrogen-medium", "mode": "default", "allowTools": ["generate_image", "invoke_subagent", "send_message"], "subagentTypes": ["image-generator"], "commands": false },
     "document": { "model": "gemini-4-neon-medium", "mode": "default", "allowTools": ["run_command", "command_status"], "commands": true }
   },
   "capabilities": [
     { "job": "web search with sources", "class": "research", "status": "verified", "source": "default", "note": "2026-12-13: real answer with URLs via the CLI, 15 s" },
-    { "job": "generate an image with Nano Banana", "class": "image", "status": "verified", "source": "default", "note": "2026-12-13: an SVG arrived in out/; the raster the image subagent made stayed in ~/.gemini/antigravity-cli/brain and was not copied into out/ (44 s)" },
+    { "job": "generate an image with Nano Banana", "class": "image", "status": "verified", "source": "default", "note": "2026-12-13: with the guard running, the raster JPG the image subagent makes (in agy's artifact folder) is copied into --dest by the CLI, plus any SVG Gemini writes to out/; 45 s" },
     { "job": "short factual answer", "class": "quick", "status": "verified", "source": "default" },
     { "job": "read a web page", "class": "research", "status": "claimed", "source": "default" },
     { "job": "read/summarise a PDF", "class": "read", "status": "verified", "source": "default", "note": "2026-12-13: 1-page PDF summarised correctly, 15 s" },

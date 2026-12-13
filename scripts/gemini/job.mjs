@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { artifactDir } from "./guard.mjs";
 
 const GUARD = fileURLToPath(new URL("./guard.mjs", import.meta.url));
 const LONG_PROMPT = 8000;
@@ -36,11 +37,19 @@ export function makeJob(cls, cfg, files) {
     });
     const policy = { root, read: ["in", "out"], write: ["out"], allowTools: cfg.allowTools, subagentTypes: cfg.subagentTypes || [] };
     fs.writeFileSync(path.join(agents, "guard-policy.json"), JSON.stringify(policy, null, 2));
-    // Bare `cmd /c` strips the first and last quote when a command starts with a quote and has more than two,
-    // so on Windows the whole command gets one extra pair of quotes. sh -c takes the plain form.
-    const plain = `"${process.execPath}" "${GUARD}"`;
-    const command = process.platform === "win32" ? `"${plain}"` : plain;
-    const hooks = { "skill-router-guard": { PreToolUse: [{ matcher: "*", hooks: [{ command, timeout: 10 }] }] } };
+    // agy runs the hook command through a shell and mangles quotes, so the command is a bare file name
+    // (cwd is .agents) and the wrapper holds the quoted paths.
+    const win = process.platform === "win32";
+    const wrapper = win ? "guard.cmd" : "guard.sh";
+    fs.writeFileSync(path.join(agents, wrapper), win
+      ? `@"${process.execPath}" "${GUARD}" %*\r\n`
+      : `exec "${process.execPath}" "${GUARD}" "$@"\n`);
+    // ".\\" because NoDefaultCurrentDirectoryInExePath=1 (set on some machines) stops cmd from finding a bare name in cwd.
+    const command = win ? `.\\${wrapper}` : `sh ${wrapper}`;
+    const hooks = { "skill-router-guard": {
+      SessionStart: [{ type: "command", command, timeout: 10 }],
+      PreToolUse: [{ matcher: "*", hooks: [{ command, timeout: 10 }] }],
+    } };
     fs.writeFileSync(path.join(agents, "hooks.json"), JSON.stringify(hooks, null, 2));
   } catch (e) {
     fs.rmSync(root, { recursive: true, force: true });
@@ -80,6 +89,27 @@ export function collectOutputs(job, dest) {
     }
   };
   walk(job.outDir, "");
+  return copied;
+}
+
+// The image subagent writes its picture into agy's artifact folder, not into out/. Copy pictures created
+// there during this run (regular files only, never overwriting). Only folders the guard would trust.
+const IMAGE = /\.(png|jpe?g|webp)$/i;
+export function collectArtifactImages(dirs, dest, sinceMs) {
+  const copied = [];
+  for (const d of new Set(dirs.map(artifactDir).filter(Boolean))) {
+    let entries;
+    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; }
+    for (const e of entries) {
+      if (!e.isFile() || !IMAGE.test(e.name)) continue;
+      const src = path.join(d, e.name);
+      if (fs.statSync(src).mtimeMs < sinceMs) continue;
+      fs.mkdirSync(dest, { recursive: true });
+      const target = freeName(dest, e.name);
+      fs.copyFileSync(src, target);
+      copied.push(target);
+    }
+  }
   return copied;
 }
 

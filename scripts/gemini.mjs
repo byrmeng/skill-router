@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findAgy, runAgy, parseResult, parseUsage } from "./gemini/agy.mjs";
 import { loadState, saveState, classConfig, capabilities, learn, nextModel } from "./gemini/store.mjs";
-import { makeJob, buildPrompt, collectOutputs, isTruncated, removeJob } from "./gemini/job.mjs";
+import { makeJob, buildPrompt, collectOutputs, collectArtifactImages, isTruncated, removeJob } from "./gemini/job.mjs";
 
 const QUOTA_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_TIMEOUT_S = 180;
@@ -54,16 +54,18 @@ function status() {
 
 function readGuardLog(job) {
   let text = "";
-  try { text = fs.readFileSync(path.join(job.root, "guard.log"), "utf8"); } catch { return []; }
-  const denials = [];
+  try { text = fs.readFileSync(path.join(job.root, "guard.log"), "utf8"); } catch { return { denials: [], started: false, artifactDirs: [] }; }
+  const denials = [], artifactDirs = [];
+  let started = false;
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
     try {
       const e = JSON.parse(line);
-      if (e.decision === "deny") denials.push({ name: e.name, reason: e.reason });
+      if (e.event === "session-start") { started = true; if (e.artifactDirectoryPath) artifactDirs.push(e.artifactDirectoryPath); }
+      else if (e.decision === "deny") denials.push({ name: e.name, reason: e.reason });
     } catch { /* skip a bad line */ }
   }
-  return denials;
+  return { denials, started, artifactDirs };
 }
 
 function run(args) {
@@ -95,13 +97,23 @@ function run(args) {
   catch (e) { if (/^input (not found|is not a file)/.test(e.message)) return out({ ok: false, error: e.message }); throw e; }
 
   const keep = args.includes("--keep");
+  let keepJob = keep;
   try {
     const prompt = buildPrompt(cfg, job, userPrompt);
+    const startedAt = Date.now() - 1000;
     const r = runAgy(agyPath, ["-p", prompt, "--output-format", "json", "--print-timeout", `${t}s`, "--model", model,
       ...(cfg.mode === "plan" ? ["--mode", "plan"] : [])], { cwd: job.root, timeoutMs: (t + 30) * 1000 });
     const parsed = parseResult(r);
-    const guardDenials = readGuardLog(job);
-    const files = collectOutputs(job, path.resolve(arg("dest", args) || process.cwd()));
+    const guard = readGuardLog(job);
+    if (!guard.started) {
+      // agy never ran the guard hook: nothing was contained, so collect nothing and keep the folder for inspection.
+      keepJob = true;
+      return out({ ok: false, error: "guard-not-running", jobDir: job.root });
+    }
+    const guardDenials = guard.denials;
+    const dest = path.resolve(arg("dest", args) || process.cwd());
+    const files = collectOutputs(job, dest);
+    if (cls === "image") files.push(...collectArtifactImages(guard.artifactDirs, dest, startedAt));
     const truncated = isTruncated(parsed);
     const result = { ok: parsed.status === "SUCCESS" || (truncated && !parsed.error), class: cls, model,
       response: parsed.response, files, guardDenials, deniedActions: parsed.deniedActions, truncated };
@@ -115,7 +127,7 @@ function run(args) {
     if (keep) result.jobDir = job.root;
     return out(result);
   } finally {
-    if (!keep) removeJob(job);
+    if (!keepJob) removeJob(job);
   }
 }
 
