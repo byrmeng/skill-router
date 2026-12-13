@@ -553,3 +553,39 @@ test("cli job folder is removed after run, --keep keeps it", () => {
   assert.ok(fs.existsSync(b.json.jobDir));
   fs.rmSync(b.json.jobDir, { recursive: true, force: true });
 });
+
+test("makeJob cleans up after a failed copy", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-tmp-"));
+  const saved = { TMP: process.env.TMP, TEMP: process.env.TEMP, TMPDIR: process.env.TMPDIR };
+  process.env.TMP = process.env.TEMP = process.env.TMPDIR = base;
+  try {
+    const good = path.join(base, "a.txt");
+    fs.writeFileSync(good, "a");
+    const dir = path.join(base, "adir");
+    fs.mkdirSync(dir);
+    assert.throws(() => makeJob("quick", { allowTools: [] }, [good, dir]), /input is not a file/);
+    const jobs = path.join(base, "skill-router-gemini");
+    assert.deepEqual(fs.existsSync(jobs) ? fs.readdirSync(jobs) : [], []);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("cli run rejects a directory in --files", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-cli-"));
+  const r = cli(["run", "--class", "quick", "--prompt", "x", "--files", home]);
+  assert.equal(r.status, 0);
+  assert.match(r.json.error, /^input is not a file: /);
+});
+
+test("cli run re-checks login after a cached not-logged-in", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-cli-"));
+  const log = path.join(home, "agy.log");
+  const env = { ...process.env, SKILL_ROUTER_HOME: home, SKILL_ROUTER_AGY: FAKE_CLI, FAKE_AGY_LOG: log };
+  const go = (extra) => JSON.parse(spawnSync(process.execPath, [CLI, "run", "--class", "quick", "--prompt", "hi"], { env: { ...env, ...extra }, cwd: home, encoding: "utf8" }).stdout);
+  assert.equal(go({ FAKE_AGY_USAGE_CODE: "1" }).error, "not-logged-in");
+  assert.equal(go({}).ok, true);
+  const calls = fs.readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(calls.filter((c) => c.args[0] === "usage").length, 2);
+});

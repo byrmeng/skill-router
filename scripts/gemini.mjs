@@ -81,8 +81,8 @@ function run(args) {
   try { cfg = classConfig(cls, state); } catch (e) { return out({ ok: false, error: e.message }); }
   const userPrompt = promptArg.startsWith("@") ? fs.readFileSync(promptArg.slice(1), "utf8") : promptArg;
 
-  let loggedIn = state.agy?.loggedIn !== false;
-  if (!quotaFresh(state)) ({ loggedIn } = checkUsage(agyPath, state));
+  let loggedIn = true;
+  if (state.agy?.loggedIn === false || !quotaFresh(state)) ({ loggedIn } = checkUsage(agyPath, state));
   if (!loggedIn) return out({ ok: false, error: "not-logged-in" });
   const { weekly, fiveHour } = state.quota;
   if (weekly === 0 || fiveHour === 0) return out({ ok: false, error: "quota", quota: state.quota });
@@ -92,7 +92,7 @@ function run(args) {
   const t = Number(arg("timeout", args)) > 0 ? Number(arg("timeout", args)) : DEFAULT_TIMEOUT_S;
   let job;
   try { job = makeJob(cls, cfg, list(arg("files", args)).map((f) => path.resolve(f))); }
-  catch (e) { if (/^input not found/.test(e.message)) return out({ ok: false, error: e.message }); throw e; }
+  catch (e) { if (/^input (not found|is not a file)/.test(e.message)) return out({ ok: false, error: e.message }); throw e; }
 
   const keep = args.includes("--keep");
   try {
