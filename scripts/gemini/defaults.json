@@ -1,0 +1,24 @@
+{
+  "classes": {
+    "research": { "model": "gemini-4-neon-medium", "mode": "plan", "allowTools": ["search_web", "read_url_content"], "commands": false },
+    "read": { "model": "gemini-4-neon-medium", "mode": "plan", "allowTools": ["search_web"], "commands": false },
+    "quick": { "model": "gemini-4-hydrogen-low", "mode": "plan", "allowTools": ["search_web"], "commands": false },
+    "deep": { "model": "gemini-4-carbon-high", "mode": "plan", "allowTools": ["search_web"], "commands": false },
+    "code": { "model": "gemini-4-neon-high", "mode": "plan", "allowTools": [], "commands": false },
+    "image": { "model": "gemini-4-hydrogen-medium", "mode": "default", "allowTools": ["generate_image", "invoke_subagent"], "subagentTypes": ["image-generator"], "commands": false },
+    "document": { "model": "gemini-4-neon-medium", "mode": "default", "allowTools": ["run_command", "command_status"], "commands": true }
+  },
+  "capabilities": [
+    { "job": "web search with sources", "class": "research", "status": "verified", "source": "default" },
+    { "job": "generate an image with Nano Banana", "class": "image", "status": "verified", "source": "default" },
+    { "job": "short factual answer", "class": "quick", "status": "verified", "source": "default" },
+    { "job": "read a web page", "class": "research", "status": "claimed", "source": "default" },
+    { "job": "read/summarise a PDF", "class": "read", "status": "claimed", "source": "default" },
+    { "job": "analyse an image", "class": "read", "status": "claimed", "source": "default" },
+    { "job": "analyse a video", "class": "read", "status": "claimed", "source": "default" },
+    { "job": "analyse MP3 audio", "class": "read", "status": "claimed", "source": "default" },
+    { "job": "WAV audio via read_file", "class": "read", "status": "failed", "source": "default", "note": "\"media data is empty, corrupted, or malformed\" on valid 16-bit PCM, 2026-12-13" },
+    { "job": "produce docx/xlsx/pptx via a script", "class": "document", "status": "claimed", "source": "default" },
+    { "job": "code review / second opinion", "class": "code", "status": "claimed", "source": "default" }
+  ]
+}

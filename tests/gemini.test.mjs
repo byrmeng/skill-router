@@ -7,6 +7,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { decide } from "../scripts/gemini/guard.mjs";
 import { findAgy, runAgy, parseResult, parseUsage } from "../scripts/gemini/agy.mjs";
+import { geminiFile, loadState, saveState, classConfig, capabilities, learn, nextModel } from "../scripts/gemini/store.mjs";
 
 const GUARD = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..", "scripts", "gemini", "guard.mjs");
 
@@ -174,4 +175,79 @@ test("findAgy returns null for a missing override", () => {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, process.platform === "win32" ? "agy.exe" : "agy"), "");
   assert.equal(findAgy({ SKILL_ROUTER_AGY: path.join(tmp, "nope", "agy"), PATH: dir }), null);
+});
+
+// ---------- store ----------
+const withHome = (fn) => {
+  const prev = process.env.SKILL_ROUTER_HOME;
+  process.env.SKILL_ROUTER_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "skill-router-store-"));
+  try { return fn(); } finally { if (prev === undefined) delete process.env.SKILL_ROUTER_HOME; else process.env.SKILL_ROUTER_HOME = prev; }
+};
+
+test("classConfig merges overrides", () => {
+  const state = loadStateFresh({ classes: { quick: { model: "gemini-4-neon-low" } } });
+  const c = classConfig("quick", state);
+  assert.equal(c.model, "gemini-4-neon-low");
+  assert.equal(c.mode, "plan");
+  assert.deepEqual(c.allowTools, ["search_web"]);
+});
+
+function loadStateFresh(over = {}) {
+  return withHome(() => ({ ...loadState(), ...over }));
+}
+
+test("classConfig rejects unknown class", () => {
+  assert.throws(() => classConfig("nope", loadStateFresh()), /unknown class: nope/);
+});
+
+test("document is the only class with commands", () => {
+  const s = loadStateFresh();
+  for (const n of ["research", "read", "quick", "deep", "code", "image", "document"]) {
+    assert.equal(classConfig(n, s).commands, n === "document", n);
+  }
+  assert.deepEqual(classConfig("image", s).subagentTypes, ["image-generator"]);
+  assert.equal(classConfig("code", s).model, "gemini-4-neon-high");
+});
+
+test("capabilities overlays learned on defaults", () => {
+  const s = loadStateFresh({ learned: [{ job: "READ A WEB PAGE", class: "research", status: "verified", source: "learned" }] });
+  const caps = capabilities(s);
+  const hit = caps.filter((c) => c.job.toLowerCase() === "read a web page");
+  assert.equal(hit.length, 1);
+  assert.equal(hit[0].status, "verified");
+  assert.ok(caps.some((c) => c.status === "failed" && /WAV/.test(c.job)));
+});
+
+test("learn adds a new job and updates an existing one", () => {
+  const s = loadStateFresh();
+  const a = learn(s, { job: "read/summarise a PDF", cls: "read", result: "ok", note: "n" });
+  assert.equal(a.status, "verified");
+  assert.equal(a.source, "learned");
+  const b = learn(s, { job: "translate text", cls: "quick", result: "fail" });
+  assert.equal(b.status, "failed");
+  assert.ok(b.firstSeen && b.lastSeen);
+  const c = learn(s, { job: "translate text", cls: "quick", result: "ok" });
+  assert.equal(c.status, "verified");
+  assert.equal(s.learned.filter((x) => x.job === "translate text").length, 1);
+});
+
+test("nextModel ladder", () => {
+  const m = (x) => `gemini-4-${x}`;
+  assert.equal(nextModel(m("hydrogen-low")), m("hydrogen-medium"));
+  assert.equal(nextModel(m("hydrogen-medium")), m("hydrogen-high"));
+  assert.equal(nextModel(m("hydrogen-high")), m("neon-high"));
+  assert.equal(nextModel(m("neon-xhigh")), m("carbon-high"));
+  assert.equal(nextModel(m("carbon-high")), null);
+  assert.equal(nextModel("foo"), null);
+});
+
+test("state survives a round trip", () => {
+  withHome(() => {
+    const s = loadState();
+    assert.deepEqual(s.learned, []);
+    learn(s, { job: "x", cls: "quick", result: "ok" });
+    saveState(s);
+    assert.ok(geminiFile().endsWith("gemini.json"));
+    assert.equal(loadState().learned[0].job, "x");
+  });
 });
