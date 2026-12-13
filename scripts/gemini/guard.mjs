@@ -16,7 +16,9 @@ const deny = (reason) => ({ decision: "deny", reason });
 const allow = () => ({ decision: "allow" });
 
 const PATH_LIKE = /^([A-Za-z]:[\\/]|[/\\~]|file:)/i;
-const FREE_TEXT_KEY = /content|text|instruction|summary|description|query|pattern|replacement|diff|code/i;
+// Keys whose values are prose, not paths (unless the key also names a path, e.g. FileName). `command`: the
+// command line of run_command, which only the document class may use and which the guard cannot contain anyway.
+const FREE_TEXT_KEY = /content|text|instruction|summary|description|query|pattern|replacement|diff|code|prompt|message|role|title|name|command/i;
 
 // Throws on values that cannot be judged safely (the caller turns that into deny).
 function norm(p, root) {
@@ -40,9 +42,10 @@ function inside(p, base) { return p === base || p.startsWith(base + path.sep); }
 
 // Collect every value that must be confined: strings under path-like keys (arrays and
 // objects searched recursively) plus path-looking strings under other keys.
-// Returns null when a path key holds something that is not a string or container.
+// Returns false when a path key holds something that is not a string, boolean, number or container.
 function collect(v, underPathKey, found) {
   if (typeof v === "string") { if (underPathKey || PATH_LIKE.test(v)) found.push(v); return true; }
+  if (typeof v === "boolean" || typeof v === "number") return true; // flags and counts cannot be paths
   if (Array.isArray(v)) return v.every((x) => collect(x, underPathKey, found));
   if (v && typeof v === "object") {
     return Object.entries(v).every(([k, x]) => {
@@ -53,10 +56,19 @@ function collect(v, underPathKey, found) {
   return !underPathKey;
 }
 
-function confined(args, folders, policy) {
+// Any string anywhere in the args that is a file: URL (url/uri/link/... or any other key).
+function hasFileUrl(v) {
+  if (typeof v === "string") return /^\s*file:/i.test(v);
+  if (Array.isArray(v)) return v.some(hasFileUrl);
+  if (v && typeof v === "object") return Object.values(v).some(hasFileUrl);
+  return false;
+}
+
+// required: read/write tools must name a path; other allowed tools may have none.
+function confined(args, folders, policy, required = true) {
   const paths = [];
   if (!collect(args || {}, false, paths)) return deny("path argument is not a string");
-  if (!paths.length) return deny("no path argument");
+  if (!paths.length) return required ? deny("no path argument") : allow();
   try {
     const bases = folders.map((f) => norm(f, policy.root));
     const bad = paths.find((p) => !bases.some((b) => inside(norm(p, policy.root), b)));
@@ -68,27 +80,32 @@ function confined(args, folders, policy) {
 
 // agy keeps plan artifacts in a per-conversation folder under ~/.gemini and reports it in the hook payload.
 // Trust it only when it is an absolute path strictly inside ~/.gemini.
-export function artifactDir(dir) {
+export function artifactDir(dir, home = os.homedir()) {
   if (typeof dir !== "string" || !path.isAbsolute(dir)) return null;
-  const base = norm(path.join(os.homedir(), ".gemini"), "/");
+  const base = norm(path.join(home, ".gemini"), "/");
   const d = norm(dir, "/");
   return d !== base && inside(d, base) ? path.resolve(dir) : null;
 }
 
-export function decide(toolCall, policy, artifactDirectoryPath) {
+// home: the user's home (os.homedir() honours USERPROFILE/HOME); a parameter so tests need no real ~/.gemini.
+export function decide(toolCall, policy, artifactDirectoryPath, home = os.homedir()) {
   const { name, args } = toolCall || {};
   const root = path.resolve(policy.root);
-  const extra = artifactDir(artifactDirectoryPath);
+  const extra = artifactDir(artifactDirectoryPath, home);
   const p = { ...policy, root };
   if (extra) { p.read = [...(policy.read || []), extra]; p.write = [...(policy.write || []), extra]; }
   if (ALWAYS.includes(name)) return allow();
   if (READ_TOOLS.includes(name)) return confined(args, p.read || [], p);
   if (WRITE_TOOLS.includes(name)) return confined(args, p.write || [], p);
   const allowed = (policy.allowTools || []).includes(name);
-  if (name === "invoke_subagent") {
-    return allowed && (policy.subagentTypes || []).includes(args?.TypeName) ? allow() : deny(`subagent not allowed: ${args?.TypeName}`);
+  if (name === "invoke_subagent" && !(allowed && (policy.subagentTypes || []).includes(args?.TypeName))) {
+    return deny(`subagent not allowed: ${args?.TypeName}`);
   }
-  return allowed ? allow() : deny(`not allowed for this job: ${name}`);
+  if (!allowed) return deny(`not allowed for this job: ${name}`);
+  // An allowed tool may still name a file (generate_image ImagePaths, read_url_content file:// URLs):
+  // the same confinement applies, against the readable folders.
+  if (hasFileUrl(args)) return deny(`file: URL not allowed for ${name}`);
+  return confined(args, p.read || [], p, false);
 }
 
 function main() {

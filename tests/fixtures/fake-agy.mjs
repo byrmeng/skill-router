@@ -1,11 +1,20 @@
-// Fake agy for tests. Behaviour is chosen with FAKE_AGY_MODE.
+// Fake agy for tests. Behaviour is chosen with FAKE_AGY_MODE; FAKE_AGY_HOOKS=1 runs the job's hooks;
+// FAKE_AGY_DELAY_MS sleeps (with a child process alive) before answering.
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 const args = process.argv.slice(2);
+const delay = Number(process.env.FAKE_AGY_DELAY_MS || 0);
+// With a delay, also start a child that lives as long, so tests can check that the whole tree is killed.
+// win32: detached, so it leaves Node's job object and would outlive this process unless the tree is killed
+// (like a real agy's children). Unix: same process group, so a group kill reaches it.
+const child = delay > 0 && args[0] !== "usage"
+  ? spawn(process.execPath, ["-e", `setTimeout(() => {}, ${delay})`], { stdio: "ignore", windowsHide: true, detached: process.platform === "win32" })
+  : null;
+child?.unref();
 if (process.env.FAKE_AGY_LOG) {
-  fs.appendFileSync(process.env.FAKE_AGY_LOG, JSON.stringify({ args, cwd: process.cwd() }) + "\n");
+  fs.appendFileSync(process.env.FAKE_AGY_LOG, JSON.stringify({ args, cwd: process.cwd(), pid: process.pid, childPid: child?.pid }) + "\n");
 }
 
 if (args[0] === "usage") {
@@ -24,6 +33,8 @@ if (process.env.FAKE_AGY_HOOKS === "1") {
   const first = fs.existsSync(inDir) ? fs.readdirSync(inDir)[0] : null;
   if (first) fire(hooks.PreToolUse[0].hooks[0].command, { hookEventName: "PreToolUse", toolCall: { name: "read_file", args: { Path: path.join(inDir, first) } } });
 }
+
+if (child) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
 
 const mode = process.env.FAKE_AGY_MODE || "ok";
 const ok = (extra = {}) => {

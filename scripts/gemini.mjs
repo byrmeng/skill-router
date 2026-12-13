@@ -4,12 +4,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { findAgy, runAgy, parseResult, parseUsage } from "./gemini/agy.mjs";
+import { findAgy, runAgy, startAgy, parseResult, parseUsage } from "./gemini/agy.mjs";
 import { loadState, saveState, classConfig, capabilities, learn, nextModel } from "./gemini/store.mjs";
 import { makeJob, buildPrompt, collectOutputs, collectArtifactImages, isTruncated, removeJob } from "./gemini/job.mjs";
 
 const QUOTA_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_TIMEOUT_S = 180;
+const GUARD_POLL_MS = 200;
 
 function arg(name, args) {
   const i = args.indexOf(`--${name}`);
@@ -28,8 +29,8 @@ const USAGE = `gemini <command>
   install-answer yes|no        remember the answer to "install agy?"`;
 
 // Run `agy usage` and fold it into state (quota + login). Returns {loggedIn, quota}.
-function checkUsage(agyPath, state) {
-  const r = runAgy(agyPath, ["usage"], { cwd: process.cwd(), timeoutMs: 30000 });
+async function checkUsage(agyPath, state) {
+  const r = await runAgy(agyPath, ["usage"], { cwd: process.cwd(), timeoutMs: 30000 });
   const q = parseUsage(r.stdout);
   const loggedIn = r.code === 0 && /^Gemini Models/m.test(r.stdout);
   const checkedAt = new Date().toISOString();
@@ -44,11 +45,11 @@ const quotaFresh = (state) => {
   return Number.isFinite(t) && Date.now() - t < QUOTA_TTL_MS;
 };
 
-function status() {
+async function status() {
   const state = loadState();
   const agyPath = findAgy();
   if (!agyPath) return out({ ok: false, error: "agy-missing", installed: false, install: state.install });
-  const { loggedIn, quota } = checkUsage(agyPath, state);
+  const { loggedIn, quota } = await checkUsage(agyPath, state);
   return out({ ok: true, installed: true, path: agyPath, loggedIn, quota, install: state.install });
 }
 
@@ -68,7 +69,19 @@ function readGuardLog(job) {
   return { denials, started, artifactDirs };
 }
 
-function run(args) {
+// Wait until the guard logs its session start, agy exits, or the time is up. True only if the guard started.
+async function guardStarted(job, done, waitMs) {
+  let exited = false;
+  done.then(() => { exited = true; });
+  const until = Date.now() + waitMs;
+  for (;;) {
+    if (readGuardLog(job).started) return true;
+    if (exited || Date.now() >= until) return false;
+    await new Promise((r) => setTimeout(r, GUARD_POLL_MS));
+  }
+}
+
+async function run(args) {
   const cls = arg("class", args);
   const promptArg = arg("prompt", args);
   if (!cls || promptArg === undefined) {
@@ -81,10 +94,15 @@ function run(args) {
 
   let cfg;
   try { cfg = classConfig(cls, state); } catch (e) { return out({ ok: false, error: e.message }); }
-  const userPrompt = promptArg.startsWith("@") ? fs.readFileSync(promptArg.slice(1), "utf8") : promptArg;
+  let userPrompt = promptArg;
+  if (promptArg.startsWith("@")) {
+    const file = promptArg.slice(1);
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return out({ ok: false, error: `prompt file not found: ${file}` });
+    userPrompt = fs.readFileSync(file, "utf8");
+  }
 
   let loggedIn = true;
-  if (state.agy?.loggedIn === false || !quotaFresh(state)) ({ loggedIn } = checkUsage(agyPath, state));
+  if (state.agy?.loggedIn === false || !quotaFresh(state)) ({ loggedIn } = await checkUsage(agyPath, state));
   if (!loggedIn) return out({ ok: false, error: "not-logged-in" });
   const { weekly, fiveHour } = state.quota;
   if (weekly === 0 || fiveHour === 0) return out({ ok: false, error: "quota", quota: state.quota });
@@ -101,8 +119,12 @@ function run(args) {
   try {
     const prompt = buildPrompt(cfg, job, userPrompt);
     const startedAt = Date.now() - 1000;
-    const r = runAgy(agyPath, ["-p", prompt, "--output-format", "json", "--print-timeout", `${t}s`, "--model", model,
+    const agy = startAgy(agyPath, ["-p", prompt, "--output-format", "json", "--print-timeout", `${t}s`, "--model", model,
       ...(cfg.mode === "plan" ? ["--mode", "plan"] : [])], { cwd: job.root, timeoutMs: (t + 30) * 1000 });
+    const waitMs = Number(process.env.SKILL_ROUTER_GUARD_WAIT_MS) > 0 ? Number(process.env.SKILL_ROUTER_GUARD_WAIT_MS) : 20000;
+    // No session-start line in time: agy is not running the guard, so stop it before Gemini can act unguarded.
+    if (!(await guardStarted(job, agy.done, waitMs))) agy.kill();
+    const r = await agy.done;
     const parsed = parseResult(r);
     const guard = readGuardLog(job);
     if (!guard.started) {
@@ -131,7 +153,7 @@ function run(args) {
   }
 }
 
-export function main(argv) {
+export async function main(argv) {
   const [cmd, ...args] = argv;
   switch (cmd) {
     case "status": return status();
@@ -174,6 +196,5 @@ export function main(argv) {
 const norm = (p) => path.resolve(p).replace(/\\/g, "/").toLowerCase();
 const isMain = process.argv[1] && norm(process.argv[1]) === norm(fileURLToPath(import.meta.url));
 if (isMain) {
-  try { main(process.argv.slice(2)); }
-  catch (e) { out({ ok: false, error: e.message }); process.exit(1); }
+  main(process.argv.slice(2)).catch((e) => { out({ ok: false, error: e.message }); process.exit(1); });
 }

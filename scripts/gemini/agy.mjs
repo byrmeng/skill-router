@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 
@@ -21,12 +21,37 @@ export function findAgy(env = process.env) {
   return fallback && isFile(fallback) ? fallback : null;
 }
 
-// Run agy without a shell so the prompt reaches it byte for byte.
-export function runAgy(agyPath, args, { cwd, timeoutMs }) {
+// Kill a process and everything it started. agy runs tools and hooks as child processes.
+export function killTree(pid) {
+  try {
+    if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    else process.kill(-pid, "SIGKILL");
+  } catch { /* already gone */ }
+}
+
+// Start agy without a shell so the prompt reaches it byte for byte. Returns { pid, done, kill }:
+// `done` resolves to { code, stdout, stderr, timedOut }; `kill()` ends the whole process tree.
+// Unix: own process group (detached) so the tree can be killed as one.
+export function startAgy(agyPath, args, { cwd, timeoutMs }) {
   const [file, argv] = agyPath.endsWith(".mjs") ? [process.execPath, [agyPath, ...args]] : [agyPath, args];
-  const r = spawnSync(file, argv, { cwd, timeout: timeoutMs, shell: false, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-  const timedOut = r.error?.code === "ETIMEDOUT";
-  return { code: r.status ?? (timedOut ? 124 : 1), stdout: r.stdout || "", stderr: r.stderr || (r.error && !timedOut ? String(r.error.message) : ""), timedOut };
+  const child = spawn(file, argv, { cwd, shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "", stderr = "", timedOut = false, spawnError = null;
+  child.stdout.setEncoding("utf8").on("data", (d) => { stdout += d; });
+  child.stderr.setEncoding("utf8").on("data", (d) => { stderr += d; });
+  const kill = () => { if (child.pid && child.exitCode === null && child.signalCode === null) killTree(child.pid); };
+  const timer = timeoutMs ? setTimeout(() => { timedOut = true; kill(); }, timeoutMs) : null;
+  const done = new Promise((resolve) => {
+    child.on("error", (e) => { spawnError = e; });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code: spawnError ? 1 : code ?? (timedOut ? 124 : 1), stdout, stderr: stderr || (spawnError ? String(spawnError.message) : ""), timedOut });
+    });
+  });
+  return { pid: child.pid, done, kill };
+}
+
+export function runAgy(agyPath, args, opts) {
+  return startAgy(agyPath, args, opts).done;
 }
 
 const lastJsonObject = (text) => {

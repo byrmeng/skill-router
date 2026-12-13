@@ -50,7 +50,29 @@ test("guard checks array and nested path values", () => {
   assert.equal(decide(call("read_file", { Path: ok, Nested: { Path: outside } }), policy()).decision, "deny");
   assert.equal(decide(call("read_file", { Path: ok, Paths: [ok, path.join(root, "out", "b")] }), policy()).decision, "allow");
   assert.equal(decide(call("read_file", { Path: ok, Paths: null }), policy()).decision, "deny");
-  assert.equal(decide(call("read_file", { Path: ok, Dir: 5 }), policy()).decision, "deny");
+  assert.equal(decide(call("read_file", { Path: ok, Dir: 5 }), policy()).decision, "allow", "numbers cannot be paths");
+});
+
+test("guard allows booleans and numbers under path-named keys", () => {
+  assert.equal(decide(call("write_to_file", { Path: path.join(root, "out", "a"), EmptyFile: false }), policy()).decision, "allow");
+  assert.equal(decide(call("find_by_name", { SearchDirectory: path.join(root, "in"), FullPath: true }), policy()).decision, "allow");
+});
+
+test("guard confines path arguments of allowed tools too", () => {
+  const p = policy({ allowTools: ["generate_image", "read_url_content", "invoke_subagent"], subagentTypes: ["image-generator"] });
+  const d = (name, args) => decide(call(name, args), p).decision;
+  assert.equal(d("generate_image", { Prompt: "a cat", ImagePaths: ["~/Pictures/me.jpg"] }), "deny");
+  assert.equal(d("generate_image", { Prompt: "a cat", ImagePaths: [path.join(tmp, "other", "me.jpg")] }), "deny");
+  assert.equal(d("generate_image", { Prompt: "a cat", ImagePaths: [path.join(root, "in", "me.jpg")] }), "allow");
+  assert.equal(d("generate_image", { Prompt: "a cat" }), "allow");
+  assert.equal(d("read_url_content", { Url: "file:///C:/Users/x/.ssh/id_rsa" }), "deny");
+  assert.equal(d("read_url_content", { Url: "FILE:" + path.join(root, "in", "a.txt") }), "deny", "file: URLs are denied even inside the job");
+  assert.equal(d("read_url_content", { Link: " file:///etc/passwd" }), "deny");
+  assert.equal(d("read_url_content", { Url: "https://example.com" }), "allow");
+  assert.equal(d("invoke_subagent", { TypeName: "image-generator", Prompt: "edit C:/Users/x/a.png", Role: "Image maker" }), "allow");
+  assert.equal(d("invoke_subagent", { TypeName: "image-generator", Prompt: "C:/Users/x/a.png" }), "allow", "Prompt is free text");
+  assert.equal(d("invoke_subagent", { TypeName: "image-generator", Prompt: "x", ImagePath: "C:/Users/x/a.png" }), "deny");
+  assert.equal(d("invoke_subagent", { TypeName: "image-generator", Prompt: "x", Paths: null }), "deny");
 });
 
 test("guard checks path-looking values under unlabelled keys", () => {
@@ -141,10 +163,10 @@ test("parseResult with no output", () => {
   assert.equal(r.error, "no output");
 });
 
-test("parseResult maps denied_actions and timeout reason", () => {
+test("parseResult maps denied_actions and timeout reason", async () => {
   const d = parseResult({ stdout: '{"status":"SUCCESS","response":"r","denied_actions":[{"action":"command"}]}', stderr: "" });
   assert.deepEqual(d.deniedActions, [{ action: "command" }]);
-  const r = withEnv({ FAKE_AGY_MODE: "timeout" }, () => runAgy(FAKE, ["-p", "x"], { cwd: tmp, timeoutMs: 20000 }));
+  const r = await withEnv({ FAKE_AGY_MODE: "timeout" }, () => runAgy(FAKE, ["-p", "x"], { cwd: tmp, timeoutMs: 20000 }));
   assert.equal(parseResult(r).reason, "print_timeout");
 });
 
@@ -164,14 +186,28 @@ test("findAgy returns null when nothing exists", () => {
   assert.equal(findAgy({ PATH: "", LOCALAPPDATA: empty, HOME: empty, USERPROFILE: empty }), null);
 });
 
-test("runAgy passes prompt bytes unchanged", () => {
+test("runAgy passes prompt bytes unchanged", async () => {
   const log = path.join(tmp, "agy.log");
   const prompt = 'a "b" %PATH% & ç ğ\nline2';
-  const r = withEnv({ FAKE_AGY_LOG: log, FAKE_AGY_MODE: "ok" }, () => runAgy(FAKE, ["-p", prompt], { cwd: tmp, timeoutMs: 20000 }));
+  const r = await withEnv({ FAKE_AGY_LOG: log, FAKE_AGY_MODE: "ok" }, () => runAgy(FAKE, ["-p", prompt], { cwd: tmp, timeoutMs: 20000 }));
   assert.equal(r.code, 0);
   assert.equal(r.timedOut, false);
   const logged = JSON.parse(fs.readFileSync(log, "utf8").trim().split("\n").pop());
   assert.equal(logged.args[1], prompt);
+});
+
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const waitGone = async (pid) => { for (let i = 0; i < 50 && alive(pid); i++) await new Promise((r) => setTimeout(r, 100)); return !alive(pid); };
+
+test("runAgy kills the whole process tree when its time is up", async () => {
+  const log = path.join(tmp, "agy-kill.log");
+  const t0 = Date.now();
+  const r = await withEnv({ FAKE_AGY_LOG: log, FAKE_AGY_MODE: "ok", FAKE_AGY_DELAY_MS: "60000" }, () => runAgy(FAKE, ["-p", "x"], { cwd: tmp, timeoutMs: 1500 }));
+  assert.ok(Date.now() - t0 < 15000);
+  assert.equal(r.timedOut, true);
+  const logged = JSON.parse(fs.readFileSync(log, "utf8").trim().split("\n").pop());
+  assert.ok(await waitGone(logged.pid), "fake agy is gone");
+  assert.ok(await waitGone(logged.childPid), "its child is gone");
 });
 
 test("findAgy returns null for a missing override", () => {
@@ -296,8 +332,11 @@ test("buildPrompt forbids commands unless the class allows them", () => {
   try {
     assert.match(buildPrompt(jobCfg(), job, "do it"), /do not run shell commands/i);
     assert.doesNotMatch(buildPrompt(jobCfg({ commands: true }), job, "do it"), /do not run shell commands/i);
-    assert.ok(buildPrompt(jobCfg(), job, "do it").includes("p.txt"));
-    assert.ok(buildPrompt(jobCfg(), job, "do it").endsWith("do it"));
+    const p = buildPrompt(jobCfg(), job, "do it");
+    assert.ok(p.includes("p.txt"));
+    assert.ok(p.endsWith("do it"));
+    assert.ok(p.includes("in/") && p.includes("out/"));
+    assert.ok(!p.includes(job.root) && !p.includes(os.tmpdir()), "no absolute temp path (it holds the user name)");
   } finally { removeJob(job); }
 });
 
@@ -307,8 +346,66 @@ test("buildPrompt moves long prompts to in/task.md", () => {
     const long = "z".repeat(8001);
     const p = buildPrompt(jobCfg(), job, long);
     assert.equal(fs.readFileSync(path.join(job.inDir, "task.md"), "utf8"), long);
-    assert.ok(p.includes("task.md"));
+    assert.ok(p.includes("in/task.md"));
     assert.ok(!p.includes(long));
+    assert.ok(!p.includes(job.root));
+  } finally { removeJob(job); }
+});
+
+test("buildPrompt long-prompt spill does not overwrite an input named task.md", () => {
+  const job = makeJob("research", jobCfg(), [jobFile("task.md", "USER FILE")]);
+  try {
+    const long = "z".repeat(8001);
+    const p = buildPrompt(jobCfg(), job, long);
+    assert.equal(fs.readFileSync(path.join(job.inDir, "task.md"), "utf8"), "USER FILE");
+    assert.equal(fs.readFileSync(path.join(job.inDir, "task-1.md"), "utf8"), long);
+    assert.ok(p.includes("in/task-1.md"));
+  } finally { removeJob(job); }
+});
+
+const withTmp = (base, fn) => {
+  const saved = { TMP: process.env.TMP, TEMP: process.env.TEMP, TMPDIR: process.env.TMPDIR };
+  Object.assign(process.env, { TMP: base, TEMP: base, TMPDIR: base });
+  try { return fn(); } finally { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+};
+
+test("makeJob roots the job at the real path of the temp folder", () => {
+  const base = mkTmp("gemini-real-");
+  const real = path.join(base, "real");
+  fs.mkdirSync(real);
+  fs.symlinkSync(real, path.join(base, "link"), "junction");
+  const job = withTmp(path.join(base, "link"), () => makeJob("research", jobCfg(), []));
+  try {
+    const pol = JSON.parse(fs.readFileSync(path.join(job.root, ".agents", "guard-policy.json"), "utf8"));
+    assert.equal(pol.root, fs.realpathSync.native(pol.root));
+    assert.ok(pol.root.startsWith(fs.realpathSync.native(real)));
+  } finally { removeJob(job); }
+});
+
+test("guard.cmd works when the guard and the job live under non-ASCII paths", { skip: process.platform !== "win32" }, () => {
+  const base = mkTmp("gemini-ascii-");
+  const odd = path.join(base, "Şükrü ığ test");
+  fs.mkdirSync(odd);
+  const guardCopy = path.join(odd, "guard.mjs");
+  fs.copyFileSync(GUARD, guardCopy);
+  const src = path.join(odd, "içerik.txt");
+  fs.writeFileSync(src, "x");
+  const other = path.join(base, "other.txt");
+  fs.writeFileSync(other, "o");
+  const job = withTmp(odd, () => makeJob("research", jobCfg(), [src], { guardPath: guardCopy }));
+  try {
+    assert.ok(job.root.includes("Şükrü ığ"));
+    const agents = path.join(job.root, ".agents");
+    const wrapper = fs.readFileSync(path.join(agents, "guard.cmd"), "utf8");
+    assert.ok(wrapper.startsWith("@chcp 65001 >nul\r\n"));
+    const command = JSON.parse(fs.readFileSync(path.join(agents, "hooks.json"), "utf8"))["skill-router-guard"].PreToolUse[0].hooks[0].command;
+    const run = (p) => {
+      const r = spawnSync("cmd.exe", ["/c", command], { cwd: agents, input: JSON.stringify({ toolCall: { name: "read_file", args: { Path: p } } }), encoding: "utf8", timeout: 20000, windowsVerbatimArguments: true });
+      assert.equal(r.status, 0, `hook exited ${r.status}: ${r.stderr}`);
+      return JSON.parse(r.stdout).decision;
+    };
+    assert.equal(run(job.staged[0]), "allow");
+    assert.equal(run(other), "deny");
   } finally { removeJob(job); }
 });
 
@@ -411,7 +508,8 @@ function cli(args, env = {}) {
   const log = path.join(home, "agy.log");
   const r = spawnSync(process.execPath, [CLI, ...args], {
     encoding: "utf8", cwd: env.CWD || home,
-    env: { ...process.env, SKILL_ROUTER_HOME: home, SKILL_ROUTER_AGY: FAKE_CLI, FAKE_AGY_LOG: log, FAKE_AGY_HOOKS: "1", TMP: tmpdir, TEMP: tmpdir, TMPDIR: tmpdir, ...env },
+    env: { ...process.env, SKILL_ROUTER_HOME: home, SKILL_ROUTER_AGY: FAKE_CLI, FAKE_AGY_LOG: log, FAKE_AGY_HOOKS: "1", TMP: tmpdir, TEMP: tmpdir, TMPDIR: tmpdir,
+      USERPROFILE: home, HOME: home, ...env },
   });
   let json = null;
   try { json = JSON.parse(r.stdout); } catch { /* not JSON */ }
@@ -532,6 +630,27 @@ test("cli run reads @file prompts and stages files", () => {
   assert.ok(r.agyCall.args[1].includes("a.txt"));
 });
 
+test("cli run with a missing @prompt file", () => {
+  const r = cli(["run", "--class", "quick", "--prompt", "@no-such-prompt.txt"]);
+  assert.equal(r.status, 0);
+  assert.deepEqual(r.json, { ok: false, error: "prompt file not found: no-such-prompt.txt" });
+  assert.equal(r.agyCall, undefined);
+});
+
+test("cli run kills agy when the guard does not start in time", () => {
+  const t0 = Date.now();
+  const r = cli(["run", "--class", "quick", "--prompt", "hi"], { FAKE_AGY_HOOKS: "0", FAKE_AGY_DELAY_MS: "60000", SKILL_ROUTER_GUARD_WAIT_MS: "500" });
+  assert.ok(Date.now() - t0 < 10000, `took ${Date.now() - t0} ms`);
+  assert.equal(r.json.ok, false);
+  assert.equal(r.json.error, "guard-not-running");
+  assert.ok(fs.existsSync(r.json.jobDir), "job folder is kept");
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const t1 = Date.now();
+  while ((alive(r.agyCall.pid) || alive(r.agyCall.childPid)) && Date.now() - t1 < 5000) { /* wait for the kill to land */ }
+  assert.ok(!alive(r.agyCall.pid), "fake agy is gone");
+  assert.ok(!alive(r.agyCall.childPid), "its child is gone");
+});
+
 test("cli always refuses document", () => {
   const d = cli(["always", "--class", "document"]);
   assert.equal(d.json.ok, false);
@@ -606,7 +725,7 @@ test("guard answers SessionStart with {} and logs it", () => {
   const dir = path.join(job, ".agents");
   fs.mkdirSync(dir);
   fs.writeFileSync(path.join(dir, "guard-policy.json"), JSON.stringify({ ...policy(), root: job }));
-  const art = path.join(os.homedir(), ".gemini", "antigravity-cli", "brain", "abc");
+  const art = path.join(tmp, "home", ".gemini", "antigravity-cli", "brain", "abc");
   for (const payload of [{ hookEventName: "SessionStart", artifactDirectoryPath: art }, { hookEventName: "SessionStart", artifactDirectoryPath: art }]) {
     const r = spawnSync(process.execPath, [GUARD], { cwd: dir, input: JSON.stringify(payload), encoding: "utf8" });
     assert.deepEqual(JSON.parse(r.stdout), {});
@@ -617,17 +736,21 @@ test("guard answers SessionStart with {} and logs it", () => {
 });
 
 test("guard allows the agy artifact folder under ~/.gemini only", () => {
-  const art = path.join(os.homedir(), ".gemini", "antigravity-cli", "brain", "abc");
-  const read = (p, dir) => decide(call("read_file", { Path: p }), policy(), dir).decision;
-  const write = (p, dir) => decide(call("write_file", { Path: p }), policy(), dir).decision;
+  const home = path.join(tmp, "home");
+  const art = path.join(home, ".gemini", "antigravity-cli", "brain", "abc");
+  const read = (p, dir) => decide(call("read_file", { Path: p }), policy(), dir, home).decision;
+  const write = (p, dir) => decide(call("write_file", { Path: p }), policy(), dir, home).decision;
   assert.equal(read(path.join(art, "plan.md"), art), "allow");
   assert.equal(write(path.join(art, "implementation_plan.md"), art), "allow");
   assert.equal(read(path.join(art + "-sibling", "plan.md"), art), "deny");
   assert.equal(read(path.join(art, "plan.md"), undefined), "deny");
   const outside = path.join(os.tmpdir(), "elsewhere");
   assert.equal(read(path.join(outside, "x"), outside), "deny");
-  assert.equal(read(path.join(os.homedir(), ".gemini", "x"), path.join(os.homedir(), ".gemini")), "deny");
-  assert.equal(read(path.join(os.homedir(), "secret.txt"), os.homedir()), "deny");
+  assert.equal(read(path.join(home, ".gemini", "x"), path.join(home, ".gemini")), "deny");
+  assert.equal(read(path.join(home, "secret.txt"), home), "deny");
+  const gen = (p) => decide(call("generate_image", { Prompt: "x", ImagePaths: [p] }), policy({ allowTools: ["generate_image"] }), art, home).decision;
+  assert.equal(gen(path.join(art, "pic.png")), "allow");
+  assert.equal(gen(path.join(home, "pic.png")), "deny");
   assert.equal(read("x", "relative/.gemini"), "deny");
 });
 
@@ -649,9 +772,9 @@ test("cli run reports guard denials from the hook run", () => {
 });
 
 test("collectArtifactImages copies new images from a trusted artifact folder only", () => {
-  const art = path.join(os.homedir(), ".gemini", `skill-router-test-${process.pid}`);
+  const home = mkTmp("gemini-home-");
+  const art = path.join(home, ".gemini", "brain", "x");
   fs.mkdirSync(art, { recursive: true });
-  cleanup.push(art);
   const dest = mkTmp("gemini-dest-");
   fs.writeFileSync(path.join(art, "old.png"), "old");
   fs.utimesSync(path.join(art, "old.png"), new Date(Date.now() - 3600e3), new Date(Date.now() - 3600e3));
@@ -659,23 +782,23 @@ test("collectArtifactImages copies new images from a trusted artifact folder onl
   fs.writeFileSync(path.join(art, "plan.md"), "md");
   fs.writeFileSync(path.join(dest, "new.PNG"), "mine");
   const since = Date.now() - 60e3;
-  const got = collectArtifactImages([art, art, mkTmp("gemini-dest-")], dest, since);
+  const got = collectArtifactImages([art, art, mkTmp("gemini-dest-")], dest, since, home);
   assert.deepEqual(got.map((f) => path.basename(f)), ["new-1.PNG"]);
   assert.equal(fs.readFileSync(path.join(dest, "new.PNG"), "utf8"), "mine");
   const elsewhere = mkTmp("gemini-dest-");
   fs.writeFileSync(path.join(elsewhere, "x.png"), "x");
-  assert.deepEqual(collectArtifactImages([elsewhere], dest, since), []);
+  assert.deepEqual(collectArtifactImages([elsewhere], dest, since, home), []);
 });
 
 test("cli run image copies the picture from the artifact folder into --dest", () => {
-  const art = path.join(os.homedir(), ".gemini", `skill-router-test-cli-${process.pid}`);
-  cleanup.push(art);
+  const home = mkTmp("gemini-home-");
+  const art = path.join(home, ".gemini", "brain", "cli");
   const dest = mkTmp("gemini-dest-");
-  const r = cli(["run", "--class", "image", "--prompt", "hi", "--dest", dest], { FAKE_AGY_MODE: "artifact", FAKE_AGY_ARTIFACT_DIR: art });
+  const r = cli(["run", "--class", "image", "--prompt", "hi", "--dest", dest], { FAKE_AGY_MODE: "artifact", FAKE_AGY_ARTIFACT_DIR: art, USERPROFILE: home, HOME: home });
   assert.equal(r.json.ok, true);
   assert.deepEqual(fs.readdirSync(dest), ["plane.jpg"]);
   assert.equal(r.json.files.length, 1);
-  const other = cli(["run", "--class", "research", "--prompt", "hi", "--dest", mkTmp("gemini-dest-")], { FAKE_AGY_MODE: "artifact", FAKE_AGY_ARTIFACT_DIR: art });
+  const other = cli(["run", "--class", "research", "--prompt", "hi", "--dest", mkTmp("gemini-dest-")], { FAKE_AGY_MODE: "artifact", FAKE_AGY_ARTIFACT_DIR: art, USERPROFILE: home, HOME: home });
   assert.deepEqual(other.json.files, []);
 });
 

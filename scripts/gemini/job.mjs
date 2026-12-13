@@ -20,8 +20,10 @@ function freeName(dir, name) {
   return path.join(dir, candidate);
 }
 
-export function makeJob(cls, cfg, files) {
-  const root = path.join(os.tmpdir(), "skill-router-gemini", `${stamp()}-${crypto.randomBytes(3).toString("hex")}`);
+// guardPath: for tests only (a guard under a non-ASCII path).
+export function makeJob(cls, cfg, files, { guardPath = GUARD } = {}) {
+  // Real path, so the guard compares like with like (macOS /var -> /private/var, Windows 8.3 names, junctions).
+  const root = path.join(fs.realpathSync.native(os.tmpdir()), "skill-router-gemini", `${stamp()}-${crypto.randomBytes(3).toString("hex")}`);
   const inDir = path.join(root, "in"), outDir = path.join(root, "out"), agents = path.join(root, ".agents");
   for (const f of files) {
     if (!fs.existsSync(f)) throw new Error(`input not found: ${f}`);
@@ -38,12 +40,13 @@ export function makeJob(cls, cfg, files) {
     const policy = { root, read: ["in", "out"], write: ["out"], allowTools: cfg.allowTools, subagentTypes: cfg.subagentTypes || [] };
     fs.writeFileSync(path.join(agents, "guard-policy.json"), JSON.stringify(policy, null, 2));
     // agy runs the hook command through a shell and mangles quotes, so the command is a bare file name
-    // (cwd is .agents) and the wrapper holds the quoted paths.
+    // (cwd is .agents) and the wrapper holds the quoted paths. cmd reads a .cmd file in the OEM code page,
+    // so switch to UTF-8 first or non-ASCII paths (e.g. a user name with Ş) break.
     const win = process.platform === "win32";
     const wrapper = win ? "guard.cmd" : "guard.sh";
     fs.writeFileSync(path.join(agents, wrapper), win
-      ? `@"${process.execPath}" "${GUARD}" %*\r\n`
-      : `exec "${process.execPath}" "${GUARD}" "$@"\n`);
+      ? `@chcp 65001 >nul\r\n@"${process.execPath}" "${guardPath}" %*\r\n`
+      : `exec "${process.execPath}" "${guardPath}" "$@"\n`);
     // ".\\" because NoDefaultCurrentDirectoryInExePath=1 (set on some machines) stops cmd from finding a bare name in cwd.
     const command = win ? `.\\${wrapper}` : `sh ${wrapper}`;
     const hooks = { "skill-router-guard": {
@@ -58,18 +61,20 @@ export function makeJob(cls, cfg, files) {
   return { root, inDir, outDir, staged };
 }
 
+// Folders are named relative to the working folder: the absolute temp path holds the user name.
 export function buildPrompt(cfg, job, userPrompt) {
   const names = job.staged.map((p) => path.basename(p));
   const lines = [
-    names.length ? `Input files are in ${job.inDir}: ${names.join(", ")}.` : `There are no input files (${job.inDir} is empty).`,
-    `Write any output files only into ${job.outDir}.`,
+    names.length ? `Input files are in the in/ folder of the working folder: ${names.join(", ")}.` : "There are no input files (in/ is empty).",
+    "Write any output files only into the out/ folder of the working folder.",
   ];
   if (!cfg.commands) lines.push("Do not run shell commands.");
   lines.push("End with your final answer, not a plan.");
   let body = userPrompt;
   if (userPrompt.length > LONG_PROMPT) {
-    fs.writeFileSync(path.join(job.inDir, "task.md"), userPrompt);
-    body = `Read the task in ${job.inDir}/task.md and do it.`;
+    const file = freeName(job.inDir, "task.md");
+    fs.writeFileSync(file, userPrompt);
+    body = `Read the task in in/${path.basename(file)} and do it.`;
   }
   return `${lines.join("\n")}\n\n${body}`;
 }
@@ -95,9 +100,9 @@ export function collectOutputs(job, dest) {
 // The image subagent writes its picture into agy's artifact folder, not into out/. Copy pictures created
 // there during this run (regular files only, never overwriting). Only folders the guard would trust.
 const IMAGE = /\.(png|jpe?g|webp)$/i;
-export function collectArtifactImages(dirs, dest, sinceMs) {
+export function collectArtifactImages(dirs, dest, sinceMs, home = os.homedir()) {
   const copied = [];
-  for (const d of new Set(dirs.map(artifactDir).filter(Boolean))) {
+  for (const d of new Set(dirs.map((x) => artifactDir(x, home)).filter(Boolean))) {
     let entries;
     try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; }
     for (const e of entries) {
