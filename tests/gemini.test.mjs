@@ -607,7 +607,7 @@ test("guard answers SessionStart with {} and logs it", () => {
   fs.mkdirSync(dir);
   fs.writeFileSync(path.join(dir, "guard-policy.json"), JSON.stringify({ ...policy(), root: job }));
   const art = path.join(os.homedir(), ".gemini", "antigravity-cli", "brain", "abc");
-  for (const payload of [{ hookEventName: "SessionStart", artifactDirectoryPath: art }, { artifactDirectoryPath: art }]) {
+  for (const payload of [{ hookEventName: "SessionStart", artifactDirectoryPath: art }, { hookEventName: "SessionStart", artifactDirectoryPath: art }]) {
     const r = spawnSync(process.execPath, [GUARD], { cwd: dir, input: JSON.stringify(payload), encoding: "utf8" });
     assert.deepEqual(JSON.parse(r.stdout), {});
   }
@@ -677,4 +677,26 @@ test("cli run image copies the picture from the artifact folder into --dest", ()
   assert.equal(r.json.files.length, 1);
   const other = cli(["run", "--class", "research", "--prompt", "hi", "--dest", mkTmp("gemini-dest-")], { FAKE_AGY_MODE: "artifact", FAKE_AGY_ARTIFACT_DIR: art });
   assert.deepEqual(other.json.files, []);
+});
+
+test("guard denies a payload without toolCall unless it is SessionStart", () => {
+  const job = fs.mkdtempSync(path.join(tmp, "job-"));
+  const dir = path.join(job, ".agents");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "guard-policy.json"), JSON.stringify({ ...policy(), root: job }));
+  const run = (payload) => JSON.parse(spawnSync(process.execPath, [GUARD], { cwd: dir, input: JSON.stringify(payload), encoding: "utf8" }).stdout);
+  assert.deepEqual(run({ hookEventName: "PreToolUse" }), { decision: "deny", reason: "guard error: no toolCall" });
+  assert.deepEqual(run({}), { decision: "deny", reason: "guard error: no toolCall" });
+  assert.deepEqual(run({ hookEventName: "SessionStart" }), {});
+  assert.match(fs.readFileSync(path.join(job, "guard.log"), "utf8"), /session-start/);
+});
+
+test("cli caps shows the always list", () => {
+  const home = mkTmp("gemini-cli-");
+  const env = { ...process.env, SKILL_ROUTER_HOME: home, SKILL_ROUTER_AGY: FAKE_CLI };
+  const go = (...a) => JSON.parse(spawnSync(process.execPath, [CLI, ...a], { env, encoding: "utf8" }).stdout);
+  assert.deepEqual(go("caps").always, []);
+  go("always", "--class", "research");
+  assert.deepEqual(go("caps").always, ["research"]);
+  assert.ok(Array.isArray(go("caps").capabilities));
 });

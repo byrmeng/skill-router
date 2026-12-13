@@ -99,10 +99,12 @@ function main() {
     const payload = JSON.parse(fs.readFileSync(0, "utf8"));
     const { toolCall } = payload;
     const file = path.join(policy.root, "guard.log");
-    if (payload.hookEventName === "SessionStart" || !toolCall) {
+    if (payload.hookEventName === "SessionStart") {
       // Proof for the helper that agy really runs this hook.
       result = {};
       log = { file, entry: { event: "session-start", artifactDirectoryPath: payload.artifactDirectoryPath } };
+    } else if (!toolCall) {
+      result = deny("guard error: no toolCall");
     } else {
       result = decide(toolCall, policy, payload.artifactDirectoryPath);
       log = { file, entry: { name: toolCall.name, args: toolCall.args, ...result } };

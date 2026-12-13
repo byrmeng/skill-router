@@ -136,7 +136,7 @@ export function main(argv) {
   switch (cmd) {
     case "status": return status();
     case "run": return run(args);
-    case "caps": return out({ capabilities: capabilities(loadState()) });
+    case "caps": { const state = loadState(); return out({ capabilities: capabilities(state), always: state.always || [] }); }
     case "learn": {
       const cls = arg("class", args), job = arg("job", args), result = arg("result", args);
       if (!cls || !job || !["ok", "fail"].includes(result)) {
