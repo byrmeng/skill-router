@@ -168,3 +168,10 @@ test("runAgy passes prompt bytes unchanged", () => {
   const logged = JSON.parse(fs.readFileSync(log, "utf8").trim().split("\n").pop());
   assert.equal(logged.args[1], prompt);
 });
+
+test("findAgy returns null for a missing override", () => {
+  const dir = path.join(tmp, "pathdir");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, process.platform === "win32" ? "agy.exe" : "agy"), "");
+  assert.equal(findAgy({ SKILL_ROUTER_AGY: path.join(tmp, "nope", "agy"), PATH: dir }), null);
+});

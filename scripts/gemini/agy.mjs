@@ -8,7 +8,7 @@ const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return f
 
 // Locate agy with fs checks only (no spawn). Order: env override, PATH, default install dir.
 export function findAgy(env = process.env) {
-  if (env.SKILL_ROUTER_AGY) return env.SKILL_ROUTER_AGY;
+  if (env.SKILL_ROUTER_AGY) return isFile(env.SKILL_ROUTER_AGY) ? env.SKILL_ROUTER_AGY : null;
   const win = process.platform === "win32";
   const names = win ? ["agy.exe"] : ["agy"];
   for (const dir of (env.PATH || env.Path || "").split(path.delimiter).filter(Boolean)) {
