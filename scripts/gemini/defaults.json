@@ -6,6 +6,7 @@
     "deep": { "model": "gemini-4-carbon-high", "mode": "plan", "allowTools": ["search_web"], "commands": false },
     "code": { "model": "gemini-4-neon-high", "mode": "plan", "allowTools": [], "commands": false },
     "image": { "model": "gemini-4-hydrogen-medium", "mode": "default", "allowTools": ["generate_image", "invoke_subagent", "send_message"], "subagentTypes": ["image-generator"], "commands": false },
+    "scene": { "model": "gemini-4-neon-high", "mode": "default", "allowTools": ["generate_image", "invoke_subagent", "send_message"], "subagentTypes": ["image-generator"], "commands": false, "timeout": 540 },
     "document": { "model": "gemini-4-neon-medium", "mode": "default", "allowTools": ["run_command", "command_status"], "commands": true }
   },
   "capabilities": [
@@ -19,6 +20,7 @@
     { "job": "analyse MP3 audio", "class": "read", "status": "verified", "source": "default", "note": "2026-12-13: Turkish speech transcribed correctly from an mp3, 15 s" },
     { "job": "WAV audio via read_file", "class": "read", "status": "failed", "source": "default", "note": "\"media data is empty, corrupted, or malformed\" on valid 16-bit PCM, 2026-12-13" },
     { "job": "produce docx/xlsx/pptx via a script", "class": "document", "status": "verified", "source": "default", "note": "2026-12-13: docx built by a Gemini script (no python-docx; zip written by hand), valid OOXML, 74 s; xlsx/pptx untested" },
-    { "job": "code review / second opinion", "class": "code", "status": "claimed", "source": "default" }
+    { "job": "code review / second opinion", "class": "code", "status": "claimed", "source": "default" },
+    { "job": "multi-round scene images and montage code", "class": "scene", "status": "claimed", "source": "default" }
   ]
 }

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { jobsDir, makeJob } from "../scripts/gemini/job.mjs";
 import { changedOutputs, endSession, fingerprint, hashOutputs, listSessions, loadSession, saveSession } from "../scripts/gemini/session.mjs";
@@ -103,4 +104,174 @@ test("changedOutputs reports new and edited files only", () => {
   const r = changedOutputs(out, before);
   assert.deepEqual(r.changed.sort(), ["b/c.txt", "d.txt"]);
   assert.deepEqual(r.hashes, hashOutputs(out));
+});
+
+// ---------- CLI ----------
+const CLI = path.join(here, "..", "scripts", "gemini.mjs");
+
+// One home per work: rounds share the state, the temp folder and an own copy of the fake agy.
+function newHome() {
+  const home = mkTmp("gemini-scene-");
+  fs.mkdirSync(path.join(home, "tmp"));
+  fs.mkdirSync(path.join(home, "fixtures"));
+  fs.copyFileSync(FAKE, path.join(home, "fixtures", "fake-agy.mjs"));
+  return home;
+}
+const agyOf = (home) => path.join(home, "fixtures", "fake-agy.mjs");
+const artifacts = (home) => path.join(home, ".gemini", "antigravity-cli", "brain", "conv-from-folder");
+function cliIn(home, args, env = {}) {
+  const log = path.join(home, "agy.log"), tmp = path.join(home, "tmp");
+  const r = spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", cwd: home, env: { ...process.env, SKILL_ROUTER_HOME: home,
+    SKILL_ROUTER_AGY: agyOf(home), FAKE_AGY_LOG: log, FAKE_AGY_HOOKS: "1", TMP: tmp, TEMP: tmp, TMPDIR: tmp, USERPROFILE: home, HOME: home, ...env } });
+  let json = null;
+  try { json = JSON.parse(r.stdout); } catch { /* not JSON */ }
+  const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((c) => c.args[0] === "-p") : [];
+  return { ...r, json, calls };
+}
+const jobFolders = (home) => { try { return fs.readdirSync(path.join(home, "tmp", "skill-router-gemini")); } catch { return []; } };
+const value = (args, name) => args[args.indexOf(name) + 1];
+const start = (home, env = {}, extra = []) => cliIn(home, ["run", "--class", "scene", "--session", "--prompt", "make it", "--dest", path.join(home, "dest"), ...extra], { FAKE_AGY_MODE: "scene", ...env });
+const next = (home, id, env = {}, extra = []) => cliIn(home, ["run", "--continue", id, "--prompt", "again", ...extra], { FAKE_AGY_MODE: "scene", ...env });
+
+test("scene runs outside plan mode with its own model and timeout", () => {
+  const home = newHome();
+  const { calls, json } = cliIn(home, ["run", "--class", "scene", "--prompt", "x"]);
+  assert.equal(json.ok, true);
+  assert.ok(!calls[0].args.includes("--mode"));
+  assert.equal(value(calls[0].args, "--model"), "gemini-4-neon-high");
+  assert.equal(value(calls[0].args, "--print-timeout"), "540s");
+  const short = cliIn(home, ["run", "--class", "scene", "--prompt", "x", "--timeout", "60"]);
+  assert.equal(value(short.calls[1].args, "--print-timeout"), "60s");
+});
+
+test("scene session runs two rounds", () => {
+  const home = newHome();
+  const file = path.join(home, "preview.mp4");
+  fs.writeFileSync(file, "v1");
+  const a = start(home, {}, ["--files", file]);
+  assert.equal(a.json.round, 1);
+  assert.equal(a.json.roundDir, path.join(home, "dest", "round-1"));
+  const one = path.join(home, "dest", "round-1", "src", "Scene.tsx");
+  assert.deepEqual(a.json.files, [one]);
+  fs.writeFileSync(file, "v2");
+  const b = next(home, a.json.session, { FAKE_AGY_CONTENT: "two", FAKE_AGY_DENIED: "1" }, ["--files", file]);
+  assert.equal(b.json.ok, true);
+  assert.equal(b.json.round, 2);
+  assert.equal(b.json.session, a.json.session);
+  assert.equal(value(b.calls[1].args, "--conversation"), "conv-1");
+  assert.equal(b.calls[1].cwd, b.calls[0].cwd);
+  assert.ok(b.calls[1].args[1].includes("New or updated input files in in/: preview.mp4."));
+  assert.equal(fs.readFileSync(path.join(b.calls[1].cwd, "in", "preview.mp4"), "utf8"), "v2");
+  assert.equal(fs.readFileSync(path.join(home, "dest", "round-2", "src", "Scene.tsx"), "utf8"), "two");
+  assert.equal(fs.readFileSync(one, "utf8"), "one", "round 1 is untouched");
+  assert.equal(b.json.guardDenials.length, 1);
+  const c = next(home, a.json.session, { FAKE_AGY_CONTENT: "three" });
+  assert.deepEqual(c.json.guardDenials, [], "only this round's denials");
+});
+
+test("an existing round folder is not written into", () => {
+  const home = newHome();
+  fs.mkdirSync(path.join(home, "dest", "round-1"), { recursive: true });
+  const a = start(home);
+  assert.equal(a.json.roundDir, path.join(home, "dest", "round-1-1"));
+  assert.deepEqual(fs.readdirSync(path.join(home, "dest", "round-1")), []);
+});
+
+test("images are reported by clean name", () => {
+  const home = newHome();
+  const a = start(home, { FAKE_AGY_ARTIFACT_DIR: artifacts(home) });
+  assert.equal(a.json.images.length, 1);
+  assert.equal(a.json.images[0].name, "hero.jpg");
+  assert.ok(fs.existsSync(a.json.images[0].file));
+});
+
+test("later images are found though agy does not report its session start again", () => {
+  const home = newHome();
+  const env = { FAKE_AGY_ARTIFACT_DIR: artifacts(home) };
+  const a = start(home, { ...env, FAKE_AGY_MODE: "ok" });
+  assert.deepEqual(a.json.images, []);
+  assert.equal(next(home, a.json.session, env).json.images[0].name, "hero.jpg");
+});
+
+test("a round without changes creates no folder", () => {
+  const home = newHome();
+  const a = start(home);
+  const b = next(home, a.json.session, { FAKE_AGY_MODE: "ok" });
+  assert.equal(b.json.ok, true);
+  assert.deepEqual(b.json.files, []);
+  assert.equal(b.json.roundDir, null);
+  assert.deepEqual(fs.readdirSync(path.join(home, "dest")), ["round-1"]);
+});
+
+test("stale session sends nothing", () => {
+  const home = newHome();
+  const a = start(home);
+  fs.utimesSync(agyOf(home), new Date(), new Date(Date.now() - 60000));
+  const extra = path.join(home, "new.txt");
+  fs.writeFileSync(extra, "x");
+  const b = next(home, a.json.session, {}, ["--files", extra]);
+  assert.equal(b.status, 0);
+  assert.equal(b.json.error, "session-stale");
+  assert.equal(b.calls.length, 1);
+  assert.deepEqual(fs.readdirSync(path.join(b.calls[0].cwd, "in")), []);
+});
+
+test("unguarded later round is not collected", () => {
+  for (const env of [{ FAKE_AGY_CONTENT: "two" }, { FAKE_AGY_CONTENT: "one", images: true }]) {
+    const home = newHome();
+    const dir = { FAKE_AGY_ARTIFACT_DIR: artifacts(home) };
+    const a = start(home, dir);
+    const b = next(home, a.json.session, { FAKE_AGY_CONTENT: env.FAKE_AGY_CONTENT, FAKE_AGY_NO_PRETOOL: "1", ...(env.images ? dir : {}) });
+    assert.equal(b.json.error, "guard-not-running");
+    assert.ok(fs.existsSync(b.json.jobDir));
+    assert.deepEqual(fs.readdirSync(path.join(home, "dest")), ["round-1"]);
+    assert.equal(next(home, a.json.session).json.error, "session not found");
+  }
+});
+
+test("a timed-out round can be continued", () => {
+  const home = newHome();
+  const a = start(home, { FAKE_AGY_MODE: "timeout", FAKE_AGY_ARTIFACT_DIR: artifacts(home) });
+  assert.equal(a.json.ok, false);
+  assert.equal(a.json.truncated, true);
+  assert.equal(a.json.suggestedRetry, undefined, "continue the session instead");
+  const b = next(home, a.json.session);
+  assert.equal(b.json.ok, true);
+  assert.equal(value(b.calls[1].args, "--conversation"), "conv-from-folder");
+});
+
+test("a scene run without --session leaves no job folder", () => {
+  const home = newHome();
+  const a = cliIn(home, ["run", "--class", "scene", "--prompt", "x", "--dest", path.join(home, "dest")], { FAKE_AGY_MODE: "scene" });
+  assert.equal(a.json.round, 1);
+  assert.equal(a.json.session, undefined);
+  assert.deepEqual(jobFolders(home), []);
+});
+
+test("sessions and end", () => {
+  const home = newHome();
+  const id = start(home).json.session;
+  assert.deepEqual(cliIn(home, ["sessions"]).json.sessions.map((s) => s.id), [id]);
+  assert.deepEqual(cliIn(home, ["end", id]).json, { ok: true });
+  assert.deepEqual(jobFolders(home), []);
+  assert.deepEqual(cliIn(home, ["sessions"]).json, { sessions: [] });
+  for (const r of [cliIn(home, ["end", id]), next(home, id), cliIn(home, ["end"])]) {
+    assert.equal(r.status, 0);
+    assert.deepEqual(r.json, { ok: false, error: "session not found" });
+  }
+});
+
+test("bad input in a later round keeps the session", () => {
+  const home = newHome();
+  const id = start(home).json.session;
+  const b = next(home, id, {}, ["--files", path.join(home, "nope.txt")]);
+  assert.match(b.json.error, /^input not found: /);
+  assert.equal(b.calls.length, 1);
+  assert.equal(next(home, id).json.round, 2);
+});
+
+test("--session and always are limited", () => {
+  const home = newHome();
+  assert.equal(cliIn(home, ["run", "--class", "image", "--session", "--prompt", "x"]).json.error, "--session is only for class scene");
+  assert.equal(cliIn(home, ["always", "--class", "scene"]).json.error, "scene jobs always ask");
 });

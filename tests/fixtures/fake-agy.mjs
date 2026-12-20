@@ -24,21 +24,24 @@ if (args[0] === "usage") {
 }
 
 // Like agy: run the job's hooks through a shell (SessionStart, then one PreToolUse read of an input file).
+// As seen with the real agy, a resumed conversation does not fire SessionStart. FAKE_AGY_NO_PRETOOL=1: no PreToolUse.
+let preTool = () => {};
 if (process.env.FAKE_AGY_HOOKS === "1") {
   const agents = path.join(process.cwd(), ".agents");
   const hooks = JSON.parse(fs.readFileSync(path.join(agents, "hooks.json"), "utf8"))["skill-router-guard"];
   const fire = (command, payload) => spawnSync(command, { shell: true, cwd: agents, input: JSON.stringify(payload), encoding: "utf8" });
-  fire(hooks.SessionStart[0].command, { hookEventName: "SessionStart", artifactDirectoryPath: process.env.FAKE_AGY_ARTIFACT_DIR });
+  if (process.env.FAKE_AGY_NO_PRETOOL !== "1") preTool = (toolCall) => fire(hooks.PreToolUse[0].hooks[0].command, { hookEventName: "PreToolUse", toolCall });
+  if (!args.includes("--conversation")) fire(hooks.SessionStart[0].command, { hookEventName: "SessionStart", artifactDirectoryPath: process.env.FAKE_AGY_ARTIFACT_DIR });
   const inDir = path.join(process.cwd(), "in");
   const first = fs.existsSync(inDir) ? fs.readdirSync(inDir)[0] : null;
-  if (first) fire(hooks.PreToolUse[0].hooks[0].command, { hookEventName: "PreToolUse", toolCall: { name: "read_file", args: { Path: path.join(inDir, first) } } });
+  if (first) preTool({ name: "read_file", args: { Path: path.join(inDir, first) } });
 }
 
 if (child) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
 
 const mode = process.env.FAKE_AGY_MODE || "ok";
 const ok = (extra = {}) => {
-  console.log(JSON.stringify({ status: "SUCCESS", response: process.env.FAKE_AGY_RESPONSE || "done", usage: {}, ...extra }));
+  console.log(JSON.stringify({ status: "SUCCESS", response: process.env.FAKE_AGY_RESPONSE || "done", usage: {}, conversation_id: process.env.FAKE_AGY_CONVERSATION || "conv-1", ...extra }));
   process.exit(0);
 };
 
@@ -56,6 +59,17 @@ if (mode === "artifact") {
   fs.mkdirSync(process.env.FAKE_AGY_ARTIFACT_DIR, { recursive: true });
   fs.writeFileSync(path.join(process.env.FAKE_AGY_ARTIFACT_DIR, "plane.jpg"), "jpg");
   fs.writeFileSync(path.join(process.env.FAKE_AGY_ARTIFACT_DIR, "notes.md"), "md");
+}
+if (mode === "scene") {
+  const scene = path.join(process.cwd(), "out", "src", "Scene.tsx");
+  preTool({ name: "write_file", args: { Path: scene, Content: "x" } });
+  if (process.env.FAKE_AGY_DENIED) preTool({ name: "write_file", args: { Path: "../escape.txt", Content: "x" } });
+  fs.mkdirSync(path.dirname(scene), { recursive: true });
+  fs.writeFileSync(scene, process.env.FAKE_AGY_CONTENT || "one");
+  if (process.env.FAKE_AGY_ARTIFACT_DIR) {
+    fs.mkdirSync(process.env.FAKE_AGY_ARTIFACT_DIR, { recursive: true });
+    fs.writeFileSync(path.join(process.env.FAKE_AGY_ARTIFACT_DIR, "hero_1797755264467.jpg"), "jpg");
+  }
 }
 if (mode === "write") {
   const out = path.join(process.cwd(), "out");

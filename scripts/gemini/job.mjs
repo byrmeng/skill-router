@@ -16,7 +16,7 @@ const stamp = () => new Date().toISOString().replace(/\.\d+Z$/, "").replace(/[-:
 export const jobsDir = () => path.join(fs.realpathSync.native(os.tmpdir()), "skill-router-gemini");
 
 // Free name in dir: name.ext, then name-1.ext, name-2.ext ...
-function freeName(dir, name) {
+export function freeName(dir, name) {
   const ext = path.extname(name), base = name.slice(0, name.length - ext.length);
   let n = 0, candidate = name;
   while (fs.existsSync(path.join(dir, candidate))) candidate = `${base}-${++n}${ext}`;
@@ -134,22 +134,40 @@ export function collectOutputs(job, dest) {
 // The image subagent writes its picture into agy's artifact folder, not into out/. Copy pictures created
 // there during this run (regular files only, never overwriting). Only folders the guard would trust.
 const IMAGE = /\.(png|jpe?g|webp)$/i;
-export function collectArtifactImages(dirs, dest, sinceMs, home = os.homedir()) {
-  const copied = [];
+export function listArtifactImages(dirs, sinceMs, home = os.homedir()) {
+  const found = [];
   for (const d of new Set(dirs.map((x) => artifactDir(x, home)).filter(Boolean))) {
     let entries;
     try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; }
     for (const e of entries) {
       if (!e.isFile() || !IMAGE.test(e.name)) continue;
       const src = path.join(d, e.name);
-      if (fs.statSync(src).mtimeMs < sinceMs) continue;
-      fs.mkdirSync(dest, { recursive: true });
-      const target = freeName(dest, e.name);
-      fs.copyFileSync(src, target);
-      copied.push(target);
+      if (fs.statSync(src).mtimeMs >= sinceMs) found.push(src);
     }
   }
-  return copied;
+  return found;
+}
+
+export function collectArtifactImages(dirs, dest, sinceMs, home = os.homedir()) {
+  return listArtifactImages(dirs, sinceMs, home).map((src) => {
+    fs.mkdirSync(dest, { recursive: true });
+    const target = freeName(dest, path.basename(src));
+    fs.copyFileSync(src, target);
+    return target;
+  });
+}
+
+// One round of a scene job: changed files (paths relative to out/) and new images go into their own folder.
+// agy adds a timestamp to image names; `name` is the name Gemini gave, which its code refers to.
+export function collectRound(job, changed, images, dest, round) {
+  if (!changed.length && !images.length) return { roundDir: null, files: [], images: [] };
+  const roundDir = freeName(dest, `round-${round}`);
+  const copy = (src, target) => { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.copyFileSync(src, target); return target; };
+  return {
+    roundDir,
+    files: changed.map((rel) => copy(path.join(job.outDir, rel), path.join(roundDir, rel))),
+    images: images.map((src) => ({ name: path.basename(src).replace(/_\d{13}(?=\.\w+$)/, ""), file: copy(src, freeName(roundDir, path.basename(src))) })),
+  };
 }
 
 export function isTruncated(parsed) {

@@ -6,7 +6,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findAgy, runAgy, startAgy, parseResult, parseUsage } from "./gemini/agy.mjs";
 import { loadState, saveState, classConfig, capabilities, learn, nextModel } from "./gemini/store.mjs";
-import { assertNotSecret, makeJob, buildPrompt, collectOutputs, collectArtifactImages, isTruncated, removeJob } from "./gemini/job.mjs";
+import { assertNotSecret, makeJob, stageFiles, buildPrompt, collectOutputs, collectArtifactImages, collectRound, listArtifactImages, isTruncated, removeJob } from "./gemini/job.mjs";
+import { changedOutputs, endSession, fingerprint, listSessions, loadSession, saveSession } from "./gemini/session.mjs";
 
 const QUOTA_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_TIMEOUT_S = 180;
@@ -23,7 +24,12 @@ const out = (x) => process.stdout.write(JSON.stringify(x, null, 2) + "\n");
 const USAGE = `gemini <command>
   status                       is agy installed and logged in; quota left
   run --class <c> --prompt <text|@file> [--files a,b] [--base dir] [--model m] [--timeout s] [--dest dir] [--keep]
-                               hand a job to Gemini; classes: research read quick deep code image document
+                               hand a job to Gemini; classes: research read quick deep code image scene document
+      --session                class scene only: keep the job so later rounds can continue it
+  run --continue <session> --prompt <text|@file> [--files a,b] [--base dir] [--timeout s] [--dest dir]
+                               next round of a scene job, in the same Gemini conversation
+  sessions                     open scene sessions
+  end <session>                delete a session's job folder
   caps                         what Gemini is known to do (defaults plus learned)
   learn --class <c> --job "<text>" --result ok|fail [--note t]
   always --class <c> [--off]   stop asking before delegating this class
@@ -54,9 +60,11 @@ async function status() {
   return out({ ok: true, installed: true, path: agyPath, loggedIn, quota, install: state.install });
 }
 
-function readGuardLog(job) {
-  let text = "";
-  try { text = fs.readFileSync(path.join(job.root, "guard.log"), "utf8"); } catch { return { denials: [], started: false, artifactDirs: [] }; }
+const guardLogText = (job) => { try { return fs.readFileSync(path.join(job.root, "guard.log"), "utf8"); } catch { return ""; } };
+
+// skip: length of the log before this round, so earlier rounds are not reported again.
+function readGuardLog(job, skip = 0) {
+  const text = guardLogText(job).slice(skip);
   const denials = [], artifactDirs = [];
   let started = false;
   for (const line of text.split(/\r?\n/)) {
@@ -67,7 +75,7 @@ function readGuardLog(job) {
       else if (e.decision === "deny") denials.push({ name: e.name, reason: e.reason });
     } catch { /* skip a bad line */ }
   }
-  return { denials, started, artifactDirs };
+  return { denials, started, artifactDirs, active: text.trim() !== "" };
 }
 
 // Wait until the guard logs its session start, agy exits, or the time is up. True only if the guard started.
@@ -83,16 +91,21 @@ async function guardStarted(job, done, waitMs) {
 }
 
 async function run(args) {
-  const cls = arg("class", args);
+  const resuming = args.includes("--continue");
   const promptArg = arg("prompt", args);
-  if (!cls || promptArg === undefined) {
-    process.stderr.write(`gemini run: --class and --prompt are required\n${USAGE}\n`);
+  if ((!resuming && !arg("class", args)) || promptArg === undefined) {
+    process.stderr.write(`gemini run: --class (or --continue) and --prompt are required\n${USAGE}\n`);
     process.exit(1);
   }
   const state = loadState();
   const agyPath = findAgy();
   if (!agyPath) return out({ ok: false, error: "agy-missing", install: state.install });
 
+  const previous = resuming ? loadSession(arg("continue", args)) : null;
+  if (resuming && !previous) return out({ ok: false, error: "session not found" });
+  const cls = previous ? previous.session.class : arg("class", args);
+  const scene = cls === "scene";
+  if (args.includes("--session") && !scene) return out({ ok: false, error: "--session is only for class scene" });
   let cfg;
   try { cfg = classConfig(cls, state); } catch (e) { return out({ ok: false, error: e.message }); }
   let userPrompt = promptArg;
@@ -103,6 +116,9 @@ async function run(args) {
     userPrompt = fs.readFileSync(file, "utf8");
   }
 
+  // Later rounds cannot prove the guard up front (agy reports no session start), so nothing it depends on may have changed.
+  if (previous && fingerprint(previous.job.root, agyPath) !== previous.session.fingerprint) return out({ ok: false, error: "session-stale" });
+
   let loggedIn = true;
   if (state.agy?.loggedIn === false || !quotaFresh(state)) ({ loggedIn } = await checkUsage(agyPath, state));
   if (!loggedIn) return out({ ok: false, error: "not-logged-in" });
@@ -110,41 +126,67 @@ async function run(args) {
   if (weekly === 0 || fiveHour === 0) return out({ ok: false, error: "quota", quota: state.quota });
   const quotaLow = (weekly ?? 100) < 10 || (fiveHour ?? 100) < 10;
 
-  const model = arg("model", args) || cfg.model;
-  const t = Number(arg("timeout", args)) > 0 ? Number(arg("timeout", args)) : DEFAULT_TIMEOUT_S;
+  const model = previous ? previous.session.model : arg("model", args) || cfg.model;
+  const t = Number(arg("timeout", args)) > 0 ? Number(arg("timeout", args)) : cfg.timeout || DEFAULT_TIMEOUT_S;
   const base = arg("base", args) && path.resolve(arg("base", args));
+  const inputs = list(arg("files", args)).map((f) => path.resolve(f));
   let job;
-  try { job = makeJob(cls, cfg, list(arg("files", args)).map((f) => path.resolve(f)), { base }); }
+  try {
+    job = previous ? { ...previous.job, staged: stageFiles(previous.job.inDir, inputs, { base, replace: true }) } : makeJob(cls, cfg, inputs, { base });
+  }
   catch (e) { if (INPUT_ERROR.test(e.message)) return out({ ok: false, error: e.message }); throw e; }
 
   const keep = args.includes("--keep");
-  let keepJob = keep;
+  let keepJob = keep || Boolean(previous);
   try {
-    const prompt = buildPrompt(cfg, job, userPrompt);
+    const prompt = buildPrompt(cfg, job, userPrompt, { resumed: Boolean(previous) });
+    const proof = previous ? previous.session.fingerprint : fingerprint(job.root, agyPath);
+    const logged = guardLogText(job).length;
     const startedAt = Date.now() - 1000;
     const agy = startAgy(agyPath, ["-p", prompt, "--output-format", "json", "--print-timeout", `${t}s`, "--model", model,
-      ...(cfg.mode === "plan" ? ["--mode", "plan"] : [])], { cwd: job.root, timeoutMs: (t + 30) * 1000 });
+      ...(cfg.mode === "plan" ? ["--mode", "plan"] : []), ...(previous ? ["--conversation", previous.session.conversationId] : [])], { cwd: job.root, timeoutMs: (t + 30) * 1000 });
     const waitMs = Number(process.env.SKILL_ROUTER_GUARD_WAIT_MS) > 0 ? Number(process.env.SKILL_ROUTER_GUARD_WAIT_MS) : 20000;
     // No session-start line in time: agy is not running the guard, so stop it before Gemini can act unguarded.
-    if (!(await guardStarted(job, agy.done, waitMs))) agy.kill();
+    if (!previous && !(await guardStarted(job, agy.done, waitMs))) agy.kill();
     const r = await agy.done;
     const parsed = parseResult(r);
-    const guard = readGuardLog(job);
-    if (!guard.started) {
+    const guard = readGuardLog(job, logged);
+    const artifactDirs = [...new Set([...(previous?.session.artifactDirs || []), ...guard.artifactDirs])];
+    const changes = scene ? changedOutputs(job.outDir, previous?.session.outHashes || {}) : null;
+    const newImages = scene ? listArtifactImages(artifactDirs, startedAt) : [];
+    // A later round that produced something without a single guard line ran unguarded.
+    const guarded = previous ? guard.active || !(changes.changed.length || newImages.length) : guard.started;
+    if (!guarded) {
       // agy never ran the guard hook: nothing was contained, so collect nothing and keep the folder for inspection.
       keepJob = true;
+      if (previous) fs.rmSync(path.join(job.root, "session.json"), { force: true }); // never continue it
       return out({ ok: false, error: "guard-not-running", jobDir: job.root });
     }
     const guardDenials = guard.denials;
-    const dest = path.resolve(arg("dest", args) || process.cwd());
-    const files = collectOutputs(job, dest);
+    const dest = path.resolve(arg("dest", args) || previous?.session.dest || process.cwd());
+    const round = previous ? previous.session.round + 1 : 1;
+    const collected = scene ? collectRound(job, changes.changed, newImages, dest, round) : null;
+    const files = scene ? collected.files : collectOutputs(job, dest);
     if (cls === "image") files.push(...collectArtifactImages(guard.artifactDirs, dest, startedAt));
     const truncated = isTruncated(parsed);
     const result = { ok: parsed.status === "SUCCESS" || (truncated && !parsed.error), class: cls, model,
       response: parsed.response, files, guardDenials, deniedActions: parsed.deniedActions, truncated };
     if (parsed.error) result.error = parsed.error;
+    if (scene) {
+      Object.assign(result, { round, roundDir: collected.roundDir, images: collected.images });
+      // agy names the artifact folder after the conversation: the fallback when a timed-out round returns no id.
+      const conversationId = previous?.session.conversationId || parsed.conversationId || (artifactDirs[0] && path.basename(artifactDirs[0]));
+      if (previous || (args.includes("--session") && conversationId)) {
+        const now = new Date().toISOString();
+        const id = path.basename(job.root);
+        saveSession(job.root, { id, conversationId, class: cls, model, round, dest, artifactDirs, outHashes: changes.hashes, fingerprint: proof,
+          createdAt: previous?.session.createdAt || now, updatedAt: now });
+        keepJob = true;
+        result.session = id;
+      }
+    }
     if (truncated || r.timedOut) {
-      const next = !cfg.commands ? nextModel(model) : null;
+      const next = !cfg.commands && !scene ? nextModel(model) : null;
       if (next) result.suggestedRetry = { model: next };
     }
     if (quotaLow) result.quotaLow = true;
@@ -162,6 +204,8 @@ export async function main(argv) {
     case "status": return status();
     case "run": return run(args);
     case "caps": { const state = loadState(); return out({ capabilities: capabilities(state), always: state.always || [] }); }
+    case "sessions": return out({ sessions: listSessions() });
+    case "end": return out(endSession(args[0]) ? { ok: true } : { ok: false, error: "session not found" });
     case "learn": {
       const cls = arg("class", args), job = arg("job", args), result = arg("result", args);
       if (!cls || !job || !["ok", "fail"].includes(result)) {
@@ -176,7 +220,7 @@ export async function main(argv) {
     case "always": {
       const cls = arg("class", args);
       if (!cls) { process.stderr.write("gemini always: --class is required\n"); process.exit(1); }
-      if (cls === "document") return out({ ok: false, error: "document jobs always ask" });
+      if (cls === "document" || cls === "scene") return out({ ok: false, error: `${cls} jobs always ask` });
       const state = loadState();
       const set = new Set(state.always || []);
       if (args.includes("--off")) set.delete(cls); else set.add(cls);

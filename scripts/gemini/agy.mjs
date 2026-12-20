@@ -76,6 +76,7 @@ export function parseResult(r) {
     if (error) res.error = error;
     const reason = o.finished_reason || agyErr?.reason;
     if (reason) res.reason = reason;
+    if (o.conversation_id) res.conversationId = o.conversation_id;
     return res;
   }
   if (agyErr) return { status: "ERROR", response: "", deniedActions: [], error: agyErr.short_error || stderr.trim() || "no output", ...(agyErr.reason ? { reason: agyErr.reason } : {}) };
