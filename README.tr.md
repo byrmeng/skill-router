@@ -55,6 +55,17 @@ claude plugin install skill-router@skill-router
 
 Yeni bir oturum açın. İlk oturumda Claude'a kurulu skill'lerinizi kategorilemesi hatırlatılır; onaylayın.
 
+## Güncelleme
+
+Claude Code, üçüncü taraf marketplace'lerdeki plugin'leri varsayılan olarak kendiliğinden güncellemez. Bunu bir kez açabilirsiniz: `/plugin` → **Marketplaces** → `skill-router` → otomatik güncellemeyi açın. Elle güncellemek için:
+
+```bash
+claude plugin marketplace update skill-router
+claude plugin update skill-router@skill-router
+```
+
+Ardından yeni bir oturum açın ya da `/reload-plugins` çalıştırın. Yeni sürümler [etiketler](https://github.com/byrmeng/skill-router/tags) sayfasındadır.
+
 ## Kullanım
 
 Claude'a doğal dille söylemeniz yeterli:

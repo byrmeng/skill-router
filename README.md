@@ -55,6 +55,17 @@ claude plugin install skill-router@skill-router
 
 Start a new session. The first session-start note will ask Claude to categorize your installed skills; say yes.
 
+## Update
+
+Claude Code does not update plugins from third-party marketplaces on its own by default. To turn that on, once: `/plugin` → **Marketplaces** → `skill-router` → enable auto-update. To update by hand:
+
+```bash
+claude plugin marketplace update skill-router
+claude plugin update skill-router@skill-router
+```
+
+Then start a new session or run `/reload-plugins`. New versions are listed under [tags](https://github.com/byrmeng/skill-router/tags).
+
 ## Use
 
 Just talk to Claude:
