@@ -1,6 +1,6 @@
 # Gemini scene work: multi-round jobs - design
 
-Date: 2026-12-20. Builds on `2026-12-13-gemini-agent-design.md`. Status: waiting for the user's approval.
+Date: 2026-12-20. Builds on `2026-12-13-gemini-agent-design.md`. Status: approved by the user 2026-12-20.
 
 ## Why
 
