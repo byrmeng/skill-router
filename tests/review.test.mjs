@@ -233,6 +233,8 @@ test("cli prepare copies and reports without starting agy", () => {
   assert.equal(fs.readFileSync(path.join(inDir, "files", "a.js"), "utf8"), "two\n");
   assert.equal(fs.readFileSync(path.join(inDir, "context", "b.js"), "utf8"), "b\n");
   assert.match(fs.readFileSync(path.join(inDir, "changes.diff"), "utf8"), /\+two/);
+  // Gemini has no tool that lists a folder, so every path must be written down for it.
+  assert.deepEqual(fs.readFileSync(path.join(inDir, "files.txt"), "utf8").trim().split("\n").sort(), ["in/context/b.js", "in/files/a.js", "in/files/ctx.ts"]);
   assert.ok(!fs.existsSync(b.log), "agy was not started");
 });
 
@@ -295,6 +297,7 @@ test("cli send: a security review uses the stronger model", () => {
   const { args } = b.calls()[0];
   assert.equal(value(args, "--model"), "gemini-4-carbon-high");
   assert.doesNotMatch(value(args, "-p"), /changes\.diff/);
+  assert.match(value(args, "-p"), /in\/files\.txt/);
 });
 
 test("cli send: what Gemini writes to out/ never reaches the project", () => {
@@ -376,8 +379,11 @@ test("findings: unreadable answers and odd entries", () => {
 
 test("cli send: an unreadable answer is returned raw, a sentence about plans inside JSON is not a cut-off", () => {
   const b = bench();
-  const raw = send(b, prepared(b), "Bug in a.js.\nLine 2 is wrong.\nFix it.");
+  const id = prepared(b);
+  const raw = send(b, id, "Bug in a.js.\nLine 2 is wrong.\nFix it.");
   assert.deepEqual([raw.ok, raw.parsed, raw.response], [true, false, "Bug in a.js.\nLine 2 is wrong.\nFix it."]);
+  assert.deepEqual(b.jobs(), [id], "kept, so it can be sent again");
+  b.cli(["end", id]);
   const r = send(b, prepared(b), [finding({ problem: "Let me in: no login check" })]);
   assert.deepEqual([r.ok, r.truncated, r.findings.length], [true, false, 1]);
   assert.deepEqual(b.jobs(), []);

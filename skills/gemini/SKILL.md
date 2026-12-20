@@ -1,6 +1,6 @@
 ---
 name: gemini
-description: Hands jobs to the user's Gemini through the agy CLI - web research, reading PDFs/images/audio/video, images, multi-round video scene work (images + montage code), documents, a second opinion on code. Use only when agy is set up. Always ask the user first.
+description: Hands jobs to the user's Gemini through the agy CLI - web research, reading PDFs/images/audio/video, images, multi-round video scene work (images + montage code), documents, reviewing code before a commit for bugs and security holes. Use only when agy is set up. Always ask the user first.
 ---
 
 # Gemini sub-agent (agy)
@@ -45,9 +45,10 @@ Pick the cheapest class that fits. The helper maps class to model and mode; pass
 | `code` | second opinion, review, draft a function (drafts go to `out/`) | neon-high |
 | `deep` | hard reasoning, architecture, security review | carbon-high |
 | `scene` | several rounds of scene images and montage code for a video (see Scene work) | neon-high |
+| `review` | review before a commit, security check (see Review before a commit) | neon-high, security carbon-high |
 | `document` | produce docx/xlsx/pptx/pdf by script | neon-medium |
 
-Only `document` can run commands (`run_command`, `command_status`). The other classes may read the approved files, write to `out/`, and use only these tools: `research` `search_web`, `read_url_content`; `read`, `quick`, `deep` `search_web`; `code` none; `image`, `scene` `generate_image`, the `image-generator` subagent, `send_message`. Any file a tool names must be inside the job folder.
+Only `document` can run commands (`run_command`, `command_status`). The other classes may read the approved files, write to `out/`, and use only these tools: `research` `search_web`, `read_url_content`; `read`, `quick`, `deep` `search_web`; `code`, `review` none; `image`, `scene` `generate_image`, the `image-generator` subagent, `send_message`. Any file a tool names must be inside the job folder.
 
 ## Scene work (several rounds)
 
@@ -65,9 +66,28 @@ For a video, Gemini writes the scene images and the montage code (Remotion or wh
 
 A round often takes 6 to 11 minutes and is stopped after 20 (`--timeout` changes that): run it in the background and give the Bash tool a timeout of 1300000 ms, so that it does not stop the round first. After `truncated` or `quota`, continue the same session (later, for quota) instead of starting again.
 
+## Review before a commit
+
+Only when the user asks. Gemini reads and reports; you verify. It cannot run code. The review never commits.
+
+1. **Prepare** (sends nothing): `G review prepare [dir]` takes everything uncommitted. Instead: `--staged`, `--files a,b`, or `--all` for the whole folder; the last two work without git. `--security` looks only for security problems. `--context a,b` adds files that help to understand the change (callers, types).
+2. **Ask once**: the files, the size (`bytes`), what was left out (`skipped`) and why, and every entry in `secrets` by file and line.
+   - A file in `secrets` is not sent. Never print the value. Use `--allow <file>` only after the user says that this hit is a false alarm. If the secret is real and in the change, say that a password is about to be committed.
+   - The scan knows common patterns only: say "no known pattern found", never "no secrets".
+3. **Send**: `G review send <id> --prompt "<what the change is for>"`, in the background, Bash timeout 700000 ms. It sends the prepared copy, so what the user approved is what goes. If the user says no: `G end <id>`.
+4. **Check every finding in the project's own code**, not from Gemini's text. `located: false` means the quoted line does not exist: treat it as a false alarm until the code says otherwise.
+   - **Confirmed**: a small failing test or run shows it, or you traced the path from input to failure in the code.
+   - **Uncertain**: could not be settled; say what is missing.
+   - **False alarm**: say why, in one line.
+   Try security findings only on the user's own code, locally, with harmless input.
+5. **Report** confirmed, then uncertain, then false alarms, each by severity: file and line, what goes wrong, the fix. Say these are Gemini's findings; mark what you found yourself. Nothing found: "Gemini found nothing in these files", never "it is safe".
+6. **Change code only after the user says which ones.** Improve Gemini's fix where it is weak. After large fixes offer one more review.
+
+Errors: `nothing to review` (look at `skipped` and `secrets`, everything may have been left out), `not a git project` (use `--files` or `--all`), `too-large` (over 1 MB; `biggest` shows why: split with `--files`), `file outside project: …`, `review not found` (already sent or ended: prepare again). After `quota`, `not-logged-in` or `truncated` the prepared copy is still there: `send` again later. `parsed: false`: the answer was not in the expected form; work from `response`, and `G end <id>` when done (the copy is kept so it can be sent again). Dependencies with known holes are not covered: suggest the package manager's audit command.
+
 ## Always
 
-If the user says "always give X to Gemini": `G always --class <c>` (X = the class). Undo: `G always --class <c> --off`. Not available for `document` and `scene`.
+If the user says "always give X to Gemini": `G always --class <c>` (X = the class). Undo: `G always --class <c> --off`. Not available for `document`, `scene` and `review`.
 
 ## Install
 

@@ -108,6 +108,7 @@ The CLI also works directly (`node scripts/router.mjs <command>`):
 | `suggest [dir]` | What the project gained since its profile; hidden skills that now fit |
 | `add [dir] --skills a,b [--plugins x]` · `decline [dir] --skills a,b` | Add to the profile / never offer again here |
 | `refresh [dir]` | Re-apply the profile (hides skills installed after it) |
+| `features` | What the plugin can do, and what is missing to use it |
 | `config` | `~/.claude/skill-router/config.json`: `core` (always kept), `hideMode`, `suggestOnNewProject`, `growth` (`ask`/`auto`/`off`), `playbook` |
 
 Changes take effect in the next session (`/clear` or restart). Check with `/context` (Skills row) or `/doctor`.
@@ -120,7 +121,8 @@ If you also pay for Gemini, Claude can hand it suitable jobs through Google's An
 - Claude picks the Gemini model from the kind of job, checks the answer, and presents it as Gemini's result.
 - What Gemini can do is a list that grows: new kinds of jobs, and failures, are recorded in `~/.claude/skill-router/gemini.json`.
 - Video scenes in several rounds: Gemini writes the scene images and the montage code, Claude checks the code, runs it and renders, Gemini watches the preview and corrects. You talk only to Claude. Rendering runs Gemini's code on your machine outside the guard, so Claude reads it first.
-- `.env*` and key files are never sent.
+- Review before a commit: Gemini looks for bugs and security holes in your uncommitted changes, or in a whole folder. You see the file list first. Claude then checks every finding in your code and tells you which are confirmed, uncertain or false alarms. Nothing is changed or committed without your yes. "Nothing found" does not mean the code is safe.
+- `.env*` and key files are never sent. For reviews the content is scanned too, and a file that seems to hold a password or token is left out. The scan knows common patterns, not all.
 - Containment: every job runs in a fresh temporary folder that holds only the files you approved, with a guard hook that denies reads and writes outside it and any tool the job does not need. Only `document` jobs may run commands (Gemini writes and runs a script on your machine); Claude says so and asks each time. The guard is a best-effort layer, not a sandbox.
 
 `node scripts/gemini.mjs <command>` (JSON output):
@@ -130,7 +132,9 @@ If you also pay for Gemini, Claude can hand it suitable jobs through Google's An
 | `status` | agy installed? logged in? quota left |
 | `run --class <c> --prompt <text\|@file> [--files a,b] [--base dir] [--model m] [--timeout s] [--dest dir] [--keep]` | Hand a job to Gemini. Classes: `research` `read` `quick` `deep` `code` `image` `scene` `document` |
 | `run --continue <session> --prompt <text\|@file> [--files a,b]` | Next round of a `scene` job, in the same Gemini conversation |
-| `sessions`, `end <session>` | List open scene sessions; delete one |
+| `review prepare [dir] [--staged \| --files a,b \| --all] [--context a,b] [--security] [--allow a,b]` | Gather and scan what a review would send (default: everything uncommitted); sends nothing |
+| `review send <id> [--prompt <text\|@file>]` | Send that prepared copy, return the findings |
+| `sessions`, `end <id>` | List open scene sessions and prepared reviews; delete one |
 | `caps` | What Gemini is known to do (defaults plus learned) |
 | `learn --class <c> --job "<text>" --result ok\|fail [--note t]` | Record a capability or a failure |
 | `always --class <c> [--off]` | Stop asking before delegating this class |

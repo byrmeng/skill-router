@@ -17,11 +17,12 @@
     { "job": "read a web page", "class": "research", "status": "claimed", "source": "default" },
     { "job": "read/summarise a PDF", "class": "read", "status": "verified", "source": "default", "note": "2026-12-13: 1-page PDF summarised correctly, 15 s" },
     { "job": "analyse an image", "class": "read", "status": "claimed", "source": "default" },
-    { "job": "analyse a video", "class": "read", "status": "claimed", "source": "default" },
+    { "job": "analyse a video", "class": "read", "status": "verified", "source": "default", "note": "2026-12-20: a short clip and a 16 MB preview were described correctly" },
     { "job": "analyse MP3 audio", "class": "read", "status": "verified", "source": "default", "note": "2026-12-13: Turkish speech transcribed correctly from an mp3, 15 s" },
     { "job": "WAV audio via read_file", "class": "read", "status": "failed", "source": "default", "note": "\"media data is empty, corrupted, or malformed\" on valid 16-bit PCM, 2026-12-13" },
     { "job": "produce docx/xlsx/pptx via a script", "class": "document", "status": "verified", "source": "default", "note": "2026-12-13: docx built by a Gemini script (no python-docx; zip written by hand), valid OOXML, 74 s; xlsx/pptx untested" },
-    { "job": "code review / second opinion", "class": "code", "status": "claimed", "source": "default" },
-    { "job": "multi-round scene images and montage code", "class": "scene", "status": "verified", "source": "default", "note": "2026-12-20: two live rounds with made-up files (image + Remotion component, then a one-line fix); a 16 MB preview was read correctly; no real project yet" }
+    { "job": "code review / second opinion", "class": "code", "status": "verified", "source": "default", "note": "2026-12-20: 3 of 3 planted bugs found in a small diff" },
+    { "job": "review before a commit, security check", "class": "review", "status": "verified", "source": "default", "note": "2026-12-20, made-up code: 7 of 7 planted problems found in a diff, 3 of 3 holes in a folder, no false alarm on a clean change; 1 to 2 minutes" },
+    { "job": "multi-round scene images and montage code", "class": "scene", "status": "verified", "source": "default", "note": "2026-12-20: two live rounds with made-up files (image + Remotion component, then a one-line fix); a first real 43 s video took three rounds, up to 11 minutes each" }
   ]
 }

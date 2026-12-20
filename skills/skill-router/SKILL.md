@@ -36,7 +36,7 @@ Nothing is moved or deleted. `reset` removes exactly the keys `apply` wrote, and
 
 The catalog lives at `~/.claude/skill-router/catalog.json`; config at `~/.claude/skill-router/config.json`.
 
-The separate `gemini` skill hands jobs to the user's Gemini through `agy`; its CLI is `scripts/gemini.mjs` (see `skills/gemini/SKILL.md`).
+The separate `gemini` skill hands jobs to the user's Gemini through `agy`; its CLI is `scripts/gemini.mjs` (see `skills/gemini/SKILL.md`). The `features` skill (`R features`) answers "what can this plugin do?".
 
 ## Workflow 1: categorize
 

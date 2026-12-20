@@ -282,7 +282,7 @@ async function reviewSend(args) {
   const answer = parseFindings(r.response, review, job.inDir);
   const truncated = r.truncated && !answer.parsed;
   const { ok, error, guardDenials, deniedActions, quotaLow, usage } = r;
-  if (ok && !truncated) removeJob(job);
+  if (ok && answer.parsed) removeJob(job); // otherwise it can be sent again
   return out({ ok: ok && !truncated, id: review.id, model, ...(error ? { error } : {}), ...answer, ...(answer.parsed ? {} : { response: r.response }),
     files: review.files, guardDenials, deniedActions, truncated, ...(quotaLow ? { quotaLow } : {}), usage });
 }

@@ -165,6 +165,8 @@ export function prepareReview(cfg, gathered, { security = false } = {}) {
     }
     if (gathered.diff) fs.writeFileSync(path.join(job.inDir, "changes.diff"), gathered.diff);
     const names = (list) => list.map((e) => e.file);
+    // Gemini cannot list a folder here, so it gets every path in writing.
+    fs.writeFileSync(path.join(job.inDir, "files.txt"), [...names(gathered.files).map((f) => `in/files/${f}`), ...names(gathered.context).map((f) => `in/context/${f}`)].join("\n") + "\n");
     const review = { id: path.basename(job.root), security, files: names(gathered.files), context: names(gathered.context), createdAt: new Date().toISOString() };
     saveReview(job.root, review);
     return review;
@@ -172,7 +174,7 @@ export function prepareReview(cfg, gathered, { security = false } = {}) {
 }
 
 export const reviewIntro = (review, hasDiff) => [
-  `The code under review is in in/files/ (${review.files.length} files, paths as in the project).`,
+  `The code under review is in in/files/ (${review.files.length} files, paths as in the project). in/files.txt lists the exact path of every file you were given; read it first.`,
   ...(hasDiff ? ["in/changes.diff shows what changed: judge the changes, and what they break in the rest of these files."] : ["There is no diff: review the files as they are."]),
   ...(review.context.length ? ["in/context/ holds files that only help to understand the code; do not review them."] : []),
 ].join(" ");

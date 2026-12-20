@@ -108,6 +108,7 @@ Komut satırı aracı doğrudan da çalışır (`node scripts/router.mjs <komut>
 | `suggest [dizin]` | Profilden bu yana projeye neler eklendi; artık uyan gizli skill'ler |
 | `add [dizin] --skills a,b [--plugins x]` · `decline [dizin] --skills a,b` | Profile ekle / bu projede bir daha önerme |
 | `refresh [dizin]` | Profili yeniden uygular (sonradan kurulan skill'leri gizler) |
+| `features` | Plugin'in neler yapabildiği ve kullanmak için neyin eksik olduğu |
 | `config` | `~/.claude/skill-router/config.json`: `core` (her zaman açık), `hideMode`, `suggestOnNewProject`, `growth` (`ask`/`auto`/`off`), `playbook` |
 
 Değişiklikler bir sonraki oturumda geçerli olur (`/clear` veya yeniden başlatma). Sonucu `/context` (Skills satırı) veya `/doctor` ile görebilirsiniz.
@@ -120,7 +121,8 @@ Gemini'ye de abonesiysen Claude, uygun işleri Google'ın Antigravity CLI'ı (`a
 - Claude Gemini modelini işin türüne göre seçer, cevabı kontrol eder ve "Gemini'nin sonucu" olarak sunar.
 - Gemini'nin neler yapabildiği büyüyen bir listedir: yeni iş türleri ve başarısızlıklar `~/.claude/skill-router/gemini.json` içine yazılır.
 - Çok turlu video sahneleri: Gemini sahne görsellerini ve kurgu kodunu yazar; Claude kodu kontrol edip çalıştırır ve render alır; Gemini önizlemeyi izleyip düzeltir. Sen yalnızca Claude ile konuşursun. Render, Gemini'nin kodunu makinende ve korumanın dışında çalıştırır; bu yüzden Claude önce kodu okur.
-- `.env*` ve anahtar dosyaları asla gönderilmez.
+- Commit öncesi inceleme: Gemini commit edilmemiş değişikliklerinde ya da bütün bir klasörde hata ve güvenlik açığı arar. Gidecek dosyaları önce sen görürsün. Claude sonra her bulguyu kodunda kontrol eder; hangisinin doğrulandığını, hangisinin belirsiz ya da yanlış alarm olduğunu söyler. Sen onaylamadan hiçbir şey değişmez, commit atılmaz. "Bir şey bulunmadı" demek, kod güvenli demek değildir.
+- `.env*` ve anahtar dosyaları asla gönderilmez. İncelemelerde dosya içeriği de taranır; içinde şifre ya da erişim anahtarı (token) görünen dosya gönderilmez. Tarama bilinen kalıpları tanır, hepsini değil.
 - Sınırlama: her iş, yalnızca onayladığın dosyaları içeren geçici bir klasörde çalışır; bir koruma kancası klasör dışına okuma/yazmayı ve işin gerektirmediği araçları engeller. Komut çalıştırabilen tek sınıf `document`'tır (Gemini makinende bir betik yazıp çalıştırır); Claude bunu söyler ve her seferinde sorar. Koruma en iyi çabayla çalışan bir katmandır, sanal ortam (sandbox) değildir.
 
 `node scripts/gemini.mjs <komut>` (JSON çıktı):
@@ -130,7 +132,9 @@ Gemini'ye de abonesiysen Claude, uygun işleri Google'ın Antigravity CLI'ı (`a
 | `status` | agy kurulu mu? giriş yapılmış mı? kalan kota |
 | `run --class <c> --prompt <metin\|@dosya> [--files a,b] [--base dizin] [--model m] [--timeout s] [--dest dizin] [--keep]` | Gemini'ye iş ver. Sınıflar: `research` `read` `quick` `deep` `code` `image` `scene` `document` |
 | `run --continue <oturum> --prompt <metin\|@dosya> [--files a,b]` | `scene` işinin sonraki turu, aynı Gemini konuşmasında |
-| `sessions`, `end <oturum>` | Açık sahne oturumlarını listele; birini sil |
+| `review prepare [dizin] [--staged \| --files a,b \| --all] [--context a,b] [--security] [--allow a,b]` | İncelemede ne gideceğini toplar ve tarar (varsayılan: commit edilmemiş her şey); hiçbir şey göndermez |
+| `review send <id> [--prompt <metin\|@dosya>]` | Hazırlanan kopyayı gönderir, bulguları döndürür |
+| `sessions`, `end <id>` | Açık sahne oturumlarını ve hazırlanmış incelemeleri listele; birini sil |
 | `caps` | Gemini'nin bilinen yetenekleri (varsayılanlar + öğrenilenler) |
 | `learn --class <c> --job "<metin>" --result ok\|fail [--note t]` | Bir yeteneği ya da başarısızlığı kaydet |
 | `always --class <c> [--off]` | Bu sınıfta devretmeden önce sormayı bırak |
