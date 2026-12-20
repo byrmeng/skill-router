@@ -6,11 +6,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findAgy, runAgy, startAgy, parseResult, parseUsage } from "./gemini/agy.mjs";
 import { loadState, saveState, classConfig, capabilities, learn, nextModel } from "./gemini/store.mjs";
-import { makeJob, buildPrompt, collectOutputs, collectArtifactImages, isTruncated, removeJob } from "./gemini/job.mjs";
+import { assertNotSecret, makeJob, buildPrompt, collectOutputs, collectArtifactImages, isTruncated, removeJob } from "./gemini/job.mjs";
 
 const QUOTA_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_TIMEOUT_S = 180;
 const GUARD_POLL_MS = 200;
+const INPUT_ERROR = /^(input |secret file refused|file outside --base)/;
 
 function arg(name, args) {
   const i = args.indexOf(`--${name}`);
@@ -21,7 +22,7 @@ const out = (x) => process.stdout.write(JSON.stringify(x, null, 2) + "\n");
 
 const USAGE = `gemini <command>
   status                       is agy installed and logged in; quota left
-  run --class <c> --prompt <text|@file> [--files a,b] [--model m] [--timeout s] [--dest dir] [--keep]
+  run --class <c> --prompt <text|@file> [--files a,b] [--base dir] [--model m] [--timeout s] [--dest dir] [--keep]
                                hand a job to Gemini; classes: research read quick deep code image document
   caps                         what Gemini is known to do (defaults plus learned)
   learn --class <c> --job "<text>" --result ok|fail [--note t]
@@ -97,6 +98,7 @@ async function run(args) {
   let userPrompt = promptArg;
   if (promptArg.startsWith("@")) {
     const file = promptArg.slice(1);
+    try { assertNotSecret(file); } catch (e) { return out({ ok: false, error: e.message }); }
     if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return out({ ok: false, error: `prompt file not found: ${file}` });
     userPrompt = fs.readFileSync(file, "utf8");
   }
@@ -110,9 +112,10 @@ async function run(args) {
 
   const model = arg("model", args) || cfg.model;
   const t = Number(arg("timeout", args)) > 0 ? Number(arg("timeout", args)) : DEFAULT_TIMEOUT_S;
+  const base = arg("base", args) && path.resolve(arg("base", args));
   let job;
-  try { job = makeJob(cls, cfg, list(arg("files", args)).map((f) => path.resolve(f))); }
-  catch (e) { if (/^input (not found|is not a file)/.test(e.message)) return out({ ok: false, error: e.message }); throw e; }
+  try { job = makeJob(cls, cfg, list(arg("files", args)).map((f) => path.resolve(f)), { base }); }
+  catch (e) { if (INPUT_ERROR.test(e.message)) return out({ ok: false, error: e.message }); throw e; }
 
   const keep = args.includes("--keep");
   let keepJob = keep;

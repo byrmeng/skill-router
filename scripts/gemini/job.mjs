@@ -20,23 +20,52 @@ function freeName(dir, name) {
   return path.join(dir, candidate);
 }
 
+// Files that usually hold secrets never go to Google, whatever the class.
+const SECRET = /^(\.env.*|.*\.pem|.*\.key|id_rsa.*|id_ed25519.*)$/i;
+export function assertNotSecret(file) {
+  const name = path.basename(file);
+  if (SECRET.test(name)) throw new Error(`secret file refused: ${name}`);
+}
+
+// Where a file goes inside in/: its path relative to base, or just its name.
+function relativeName(file, base) {
+  if (!base) return path.basename(file);
+  const rel = path.relative(base, file);
+  if (!rel || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) throw new Error(`file outside --base: ${file}`);
+  return rel;
+}
+
+function checkInputs(files, base) {
+  for (const f of files) {
+    assertNotSecret(f);
+    if (!fs.existsSync(f)) throw new Error(`input not found: ${f}`);
+    if (!fs.statSync(f).isFile()) throw new Error(`input is not a file: ${f}`);
+    relativeName(f, base);
+  }
+}
+
+// Copy files into in/. With base they keep their folders. base or replace: a file sent again replaces the old copy.
+export function stageFiles(inDir, files, { base, replace = false } = {}) {
+  checkInputs(files, base);
+  return files.map((f) => {
+    const rel = relativeName(f, base);
+    const target = base || replace ? path.join(inDir, rel) : freeName(inDir, rel);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(f, target);
+    return target;
+  });
+}
+
 // guardPath: for tests only (a guard under a non-ASCII path).
-export function makeJob(cls, cfg, files, { guardPath = GUARD } = {}) {
+export function makeJob(cls, cfg, files, { guardPath = GUARD, base } = {}) {
   // Real path, so the guard compares like with like (macOS /var -> /private/var, Windows 8.3 names, junctions).
   const root = path.join(fs.realpathSync.native(os.tmpdir()), "skill-router-gemini", `${stamp()}-${crypto.randomBytes(3).toString("hex")}`);
   const inDir = path.join(root, "in"), outDir = path.join(root, "out"), agents = path.join(root, ".agents");
-  for (const f of files) {
-    if (!fs.existsSync(f)) throw new Error(`input not found: ${f}`);
-    if (!fs.statSync(f).isFile()) throw new Error(`input is not a file: ${f}`);
-  }
+  checkInputs(files, base);
   let staged;
   try {
     for (const d of [inDir, outDir, agents]) fs.mkdirSync(d, { recursive: true });
-    staged = files.map((f) => {
-      const target = freeName(inDir, path.basename(f));
-      fs.copyFileSync(f, target);
-      return target;
-    });
+    staged = stageFiles(inDir, files, { base });
     const policy = { root, read: ["in", "out"], write: ["out"], allowTools: cfg.allowTools, subagentTypes: cfg.subagentTypes || [] };
     fs.writeFileSync(path.join(agents, "guard-policy.json"), JSON.stringify(policy, null, 2));
     // agy runs the hook command through a shell and mangles quotes, so the command is a bare file name
@@ -62,10 +91,13 @@ export function makeJob(cls, cfg, files, { guardPath = GUARD } = {}) {
 }
 
 // Folders are named relative to the working folder: the absolute temp path holds the user name.
-export function buildPrompt(cfg, job, userPrompt) {
-  const names = job.staged.map((p) => path.basename(p));
+// resumed: a later round of the same conversation, so only the files added now are named.
+export function buildPrompt(cfg, job, userPrompt, { resumed = false } = {}) {
+  const names = job.staged.map((p) => path.relative(job.inDir, p).split(path.sep).join("/"));
+  const first = names.length ? `Input files are in the in/ folder of the working folder: ${names.join(", ")}.` : "There are no input files (in/ is empty).";
+  const later = names.length ? `New or updated input files in in/: ${names.join(", ")}.` : "No new input files.";
   const lines = [
-    names.length ? `Input files are in the in/ folder of the working folder: ${names.join(", ")}.` : "There are no input files (in/ is empty).",
+    resumed ? later : first,
     "Write any output files only into the out/ folder of the working folder.",
   ];
   if (!cfg.commands) lines.push("Do not run shell commands.");

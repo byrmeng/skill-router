@@ -9,6 +9,7 @@ import { decide } from "../scripts/gemini/guard.mjs";
 import { findAgy, runAgy, parseResult, parseUsage } from "../scripts/gemini/agy.mjs";
 import { geminiFile, loadState, saveState, classConfig, capabilities, learn, nextModel } from "../scripts/gemini/store.mjs";
 import { collectArtifactImages, makeJob, buildPrompt, collectOutputs, isTruncated, removeJob } from "../scripts/gemini/job.mjs";
+import * as jobs from "../scripts/gemini/job.mjs";
 
 const GUARD = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..", "scripts", "gemini", "guard.mjs");
 
@@ -512,6 +513,56 @@ test("generated hooks.json runs the guard as agy runs it (path with a space)", (
   }
 });
 
+test("makeJob refuses secret files", () => {
+  const jobsDir = path.join(fs.realpathSync.native(os.tmpdir()), "skill-router-gemini");
+  for (const name of [".env", ".env.example", ".ENV.local", "a.pem", "b.KEY", "id_rsa", "id_ed25519.pub"]) {
+    const marker = jobFile(`secret/${name}`);
+    const ok = jobFile("secret-ok.txt");
+    const before = fs.existsSync(jobsDir) ? fs.readdirSync(jobsDir).length : 0;
+    assert.throws(() => makeJob("research", jobCfg(), [ok, marker]), { message: `secret file refused: ${name}` });
+    assert.equal(fs.existsSync(jobsDir) ? fs.readdirSync(jobsDir).length : 0, before, "no job folder left");
+  }
+  const job = makeJob("research", jobCfg(), [jobFile("environment.ts"), jobFile("keyboard.tsx")]);
+  removeJob(job);
+});
+
+test("stageFiles keeps paths relative to base", () => {
+  const inDir = mkTmp("gemini-in-");
+  const scene = jobFile("src/a b/Şahne.tsx", "s"), index = jobFile("src/index.ts", "one");
+  assert.deepEqual(jobs.stageFiles(inDir, [scene, index], { base: jobSrc }),
+    [path.join(inDir, "src", "a b", "Şahne.tsx"), path.join(inDir, "src", "index.ts")]);
+  fs.writeFileSync(index, "two");
+  jobs.stageFiles(inDir, [index], { base: jobSrc });
+  assert.deepEqual(fs.readdirSync(path.join(inDir, "src")).sort(), ["a b", "index.ts"]);
+  assert.equal(fs.readFileSync(path.join(inDir, "src", "index.ts"), "utf8"), "two");
+});
+
+test("stageFiles replace overwrites without base", () => {
+  const inDir = mkTmp("gemini-in-");
+  const f = jobFile("preview.mp4", "one");
+  jobs.stageFiles(inDir, [f]);
+  fs.writeFileSync(f, "two");
+  jobs.stageFiles(inDir, [f], { replace: true });
+  assert.deepEqual(fs.readdirSync(inDir), ["preview.mp4"]);
+  assert.equal(fs.readFileSync(path.join(inDir, "preview.mp4"), "utf8"), "two");
+});
+
+test("stageFiles rejects files outside base", () => {
+  const inDir = mkTmp("gemini-in-");
+  const inside = jobFile("proj/a.ts"), sibling = jobFile("proj-evil/x.ts");
+  assert.throws(() => jobs.stageFiles(inDir, [inside, sibling], { base: path.join(jobSrc, "proj") }), /^Error: file outside --base: /);
+  assert.deepEqual(fs.readdirSync(inDir), [], "nothing staged");
+});
+
+test("buildPrompt names nested files and resumed rounds", () => {
+  const job = makeJob("research", jobCfg(), [jobFile("src/index.ts")], { base: jobSrc });
+  try {
+    assert.ok(buildPrompt(jobCfg(), job, "do it").includes("src/index.ts"));
+    assert.ok(buildPrompt(jobCfg(), job, "do it", { resumed: true }).includes("New or updated input files in in/: src/index.ts."));
+    assert.ok(buildPrompt(jobCfg(), { ...job, staged: [] }, "do it", { resumed: true }).includes("No new input files."));
+  } finally { removeJob(job); }
+});
+
 // ---------- CLI: scripts/gemini.mjs ----------
 const CLI = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..", "scripts", "gemini.mjs");
 const FAKE_CLI = path.join(path.dirname(CLI), "..", "tests", "fixtures", "fake-agy.mjs");
@@ -634,6 +685,25 @@ test("cli bad usage and handled errors", () => {
   const f = cli(["run", "--class", "quick", "--prompt", "x", "--files", "no-such-file.pdf"]);
   assert.equal(f.status, 0);
   assert.match(f.json.error, /^input not found: /);
+});
+
+test("cli refuses secrets as input and as prompt", () => {
+  const env = jobFile("cli-secret/.env", "KEY=1");
+  for (const args of [["--prompt", "x", "--files", env], ["--prompt", `@${env}`]]) {
+    const r = cli(["run", "--class", "quick", ...args]);
+    assert.equal(r.status, 0);
+    assert.equal(r.json.error, "secret file refused: .env");
+    assert.equal(r.agyCall, undefined);
+  }
+});
+
+test("cli run --base keeps folders and rejects files outside it", () => {
+  const f = jobFile("cli base/src/Şahne.tsx"), other = jobFile("other.txt");
+  const ok = cli(["run", "--class", "quick", "--prompt", "x", "--files", f, "--base", path.join(jobSrc, "cli base")]);
+  assert.ok(ok.agyCall.args[1].includes("src/Şahne.tsx"));
+  const bad = cli(["run", "--class", "quick", "--prompt", "x", "--files", other, "--base", path.join(jobSrc, "cli base")]);
+  assert.equal(bad.status, 0);
+  assert.match(bad.json.error, /^file outside --base: /);
 });
 
 test("cli run reads @file prompts and stages files", () => {
