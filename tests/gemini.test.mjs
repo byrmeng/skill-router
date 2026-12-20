@@ -87,6 +87,9 @@ test("guard checks paths under name keys and relative escapes", () => {
     assert.equal(d({ [key]: "robot_v1..2" }), "allow", "a plain name is not a path");
   }
   if (process.platform === "win32") assert.equal(d({ ImageName: "..\\..\\me.jpg" }), "deny");
+  for (const key of ["ImageName", "Target"]) assert.equal(d({ [key]: "https://a/../../../../x" }), "deny", `${key} is not a URL key`);
+  assert.equal(d({ Urls: ["https://example.com/a/../b"] }, "read_url_content"), "allow");
+  assert.equal(d({ Url: "../../x" }, "read_url_content"), "deny", "only web URLs are exempt");
   assert.equal(d({ Prompt: "see ../notes" }), "allow", "Prompt is free text");
   assert.equal(d({ Url: "https://example.com/a/../b" }, "read_url_content"), "allow", "web URLs are not local paths");
 });
@@ -537,14 +540,17 @@ test("stageFiles keeps paths relative to base", () => {
   assert.equal(fs.readFileSync(path.join(inDir, "src", "index.ts"), "utf8"), "two");
 });
 
-test("stageFiles replace overwrites without base", () => {
+test("stageFiles replaces only the copy of the same source", () => {
   const inDir = mkTmp("gemini-in-");
-  const f = jobFile("preview.mp4", "one");
-  jobs.stageFiles(inDir, [f]);
-  fs.writeFileSync(f, "two");
-  jobs.stageFiles(inDir, [f], { replace: true });
-  assert.deepEqual(fs.readdirSync(inDir), ["preview.mp4"]);
-  assert.equal(fs.readFileSync(path.join(inDir, "preview.mp4"), "utf8"), "two");
+  const a = jobFile("same/a/index.ts", "a"), b = jobFile("same/b/index.ts", "b"), c = jobFile("same/c/index.ts", "c");
+  jobs.stageFiles(inDir, [a, b]);
+  const known = { [a]: "index.ts", [b]: "index-1.ts" };
+  fs.writeFileSync(b, "b2");
+  assert.deepEqual(jobs.stageFiles(inDir, [b, c], { known }), [path.join(inDir, "index-1.ts"), path.join(inDir, "index-2.ts")]);
+  const read = (n) => fs.readFileSync(path.join(inDir, n), "utf8");
+  assert.deepEqual([read("index.ts"), read("index-1.ts"), read("index-2.ts")], ["a", "b2", "c"]);
+  assert.throws(() => jobs.stageFiles(inDir, [c], { known, base: path.dirname(c) }), /^Error: input names clash: index\.ts/);
+  assert.equal(read("index.ts"), "a");
 });
 
 test("stageFiles rejects files outside base", () => {

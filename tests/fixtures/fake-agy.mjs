@@ -18,6 +18,7 @@ if (process.env.FAKE_AGY_LOG) {
 }
 
 if (args[0] === "usage") {
+  if (process.env.FAKE_AGY_UPDATES) fs.appendFileSync(process.argv[1], "\n"); // agy updates itself when started
   const dflt = "Gemini Models\tWeekly Limit Remaining\t100%\t2026-12-20T18:28:26Z\nGemini Models\tFive Hour Limit Remaining\t100%\t2026-12-13T23:00:00Z\n";
   process.stdout.write(process.env.FAKE_AGY_USAGE ?? dflt);
   process.exit(Number(process.env.FAKE_AGY_USAGE_CODE || 0));
@@ -38,6 +39,11 @@ if (process.env.FAKE_AGY_HOOKS === "1") {
 }
 
 if (child) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+
+if (process.env.FAKE_AGY_BREAK_DEST) {
+  fs.rmSync(process.env.FAKE_AGY_BREAK_DEST, { recursive: true, force: true });
+  fs.writeFileSync(process.env.FAKE_AGY_BREAK_DEST, "in the way");
+}
 
 const mode = process.env.FAKE_AGY_MODE || "ok";
 const ok = (extra = {}) => {

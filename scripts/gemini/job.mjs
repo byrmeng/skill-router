@@ -47,12 +47,17 @@ function checkInputs(files, base) {
   }
 }
 
-// Copy files into in/. With base they keep their folders. base or replace: a file sent again replaces the old copy.
-export function stageFiles(inDir, files, { base, replace = false } = {}) {
+// Copy files into in/. With base they keep their folders. known: source path -> name in in/ from earlier rounds;
+// a file sent again replaces its own old copy, never the copy of another file with the same name.
+export function stageFiles(inDir, files, { base, known = {} } = {}) {
   checkInputs(files, base);
-  return files.map((f) => {
+  const same = (a, b) => path.resolve(inDir, a).toLowerCase() === path.resolve(inDir, b).toLowerCase();
+  for (const f of base ? files : []) {
     const rel = relativeName(f, base);
-    const target = base || replace ? path.join(inDir, rel) : freeName(inDir, rel);
+    if (Object.entries(known).some(([src, name]) => src !== f && same(name, rel))) throw new Error(`input names clash: ${rel} was sent from another folder before`);
+  }
+  return files.map((f) => {
+    const target = base ? path.join(inDir, relativeName(f, base)) : known[f] ? path.join(inDir, known[f]) : freeName(inDir, path.basename(f));
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(f, target);
     return target;

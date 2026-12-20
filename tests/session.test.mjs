@@ -275,3 +275,73 @@ test("--session and always are limited", () => {
   assert.equal(cliIn(home, ["run", "--class", "image", "--session", "--prompt", "x"]).json.error, "--session is only for class scene");
   assert.equal(cliIn(home, ["always", "--class", "scene"]).json.error, "scene jobs always ask");
 });
+
+test("agy updating itself during the quota check sends nothing", () => {
+  const home = newHome();
+  const id = start(home).json.session;
+  const stateFile = path.join(home, "gemini.json");
+  const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  state.quota.checkedAt = "2026-01-01T00:00:00.000Z";
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+  const b = next(home, id, { FAKE_AGY_UPDATES: "1" });
+  assert.equal(b.json.error, "session-stale");
+  assert.equal(b.calls.length, 1);
+});
+
+test("an unusable dest is refused before anything is sent", () => {
+  const home = newHome();
+  const file = path.join(home, "a-file");
+  fs.writeFileSync(file, "mine");
+  const a = cliIn(home, ["run", "--class", "scene", "--session", "--prompt", "x", "--dest", file], { FAKE_AGY_MODE: "scene" });
+  assert.equal(a.status, 0);
+  assert.match(a.json.error, /^dest not usable: /);
+  assert.equal(a.calls.length, 0);
+  assert.deepEqual(jobFolders(home), []);
+  const id = start(home).json.session;
+  const b = next(home, id, {}, ["--dest", file]);
+  assert.match(b.json.error, /^dest not usable: /);
+  assert.equal(b.calls.length, 1);
+  assert.equal(fs.readFileSync(file, "utf8"), "mine");
+});
+
+// FAKE_AGY_BREAK_DEST: the fake replaces the dest folder with a file while it runs, so collecting fails.
+test("a failed collection loses neither the work nor the session", () => {
+  const home = newHome();
+  const dest = path.join(home, "dest");
+  const env = { FAKE_AGY_ARTIFACT_DIR: artifacts(home) };
+  const a = start(home, { ...env, FAKE_AGY_BREAK_DEST: dest });
+  assert.equal(a.status, 0);
+  assert.equal(a.json.ok, false);
+  assert.match(a.json.error, /^collect-failed: /);
+  assert.equal(a.json.response, "done");
+  fs.rmSync(dest);
+  const b = next(home, a.json.session, { FAKE_AGY_MODE: "ok" }); // no tool call in this round
+  assert.equal(b.json.ok, true);
+  assert.equal(fs.readFileSync(path.join(b.json.roundDir, "src", "Scene.tsx"), "utf8"), "one");
+  assert.equal(b.json.images[0].name, "hero.jpg");
+  const c = next(home, a.json.session, { FAKE_AGY_MODE: "ok" });
+  assert.deepEqual([c.json.files, c.json.images], [[], []], "collected once");
+});
+
+test("output left by a killed round is not taken for an unguarded one", () => {
+  const home = newHome();
+  const a = start(home);
+  fs.writeFileSync(path.join(a.calls[0].cwd, "out", "late.txt"), "left over");
+  const b = next(home, a.json.session, { FAKE_AGY_MODE: "ok" });
+  assert.equal(b.json.ok, true);
+  assert.deepEqual(b.json.files.map((f) => path.basename(f)), ["late.txt"]);
+});
+
+test("later rounds keep same-named inputs apart", () => {
+  const home = newHome();
+  const put = (rel, body) => { const p = path.join(home, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, body); return p; };
+  const a = put("a/index.ts", "a"), b = put("b/index.ts", "b"), c = put("c/index.ts", "c");
+  const one = start(home, {}, ["--files", `${a},${b}`]);
+  put("b/index.ts", "b2");
+  const two = next(home, one.json.session, {}, ["--files", `${b},${c}`]);
+  assert.ok(two.calls[1].args[1].includes("index-1.ts, index-2.ts"));
+  put("c/index.ts", "c2");
+  next(home, one.json.session, {}, ["--files", c]);
+  const read = (n) => fs.readFileSync(path.join(two.calls[0].cwd, "in", n), "utf8");
+  assert.deepEqual([read("index.ts"), read("index-1.ts"), read("index-2.ts")], ["a", "b2", "c2"]);
+});

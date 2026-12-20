@@ -15,8 +15,11 @@ const PATH_KEY = /path|file|dir|uri/i;
 const deny = (reason) => ({ decision: "deny", reason });
 const allow = () => ({ decision: "allow" });
 
-// Absolute, home-relative or file: values, plus anything with a ".." segment (web URLs aside).
-const PATH_LIKE = /^([A-Za-z]:[\\/]|[/\\~]|file:|(?!https?:\/\/)([\s\S]*[\\/])?\.\.([\\/]|$))/i;
+// Absolute, home-relative or file: values, plus anything with a ".." segment.
+const PATH_LIKE = /^([A-Za-z]:[\\/]|[/\\~]|file:|([\s\S]*[\\/])?\.\.([\\/]|$))/i;
+// Keys that hold web addresses; only there may an http(s) value contain "..".
+const URL_KEY = /url|link/i;
+const WEB_URL = /^https?:\/\//i;
 // Keys whose values are prose, not paths (unless the key also names a path, e.g. FileContent). Not `name`:
 // ImageName may hold a path. `command`: the command line of run_command, which only the document class may use
 // and which the guard cannot contain anyway.
@@ -45,14 +48,18 @@ function inside(p, base) { return p === base || p.startsWith(base + path.sep); }
 // Collect every value that must be confined: strings under path-like keys (arrays and
 // objects searched recursively) plus path-looking strings under other keys.
 // Returns false when a path key holds something that is not a string, boolean, number or container.
-function collect(v, underPathKey, found) {
-  if (typeof v === "string") { if (underPathKey || PATH_LIKE.test(v)) found.push(v); return true; }
+function collect(v, underPathKey, found, underUrlKey = false) {
+  if (typeof v === "string") {
+    const web = underUrlKey && !underPathKey && WEB_URL.test(v);
+    if (underPathKey || (!web && PATH_LIKE.test(v))) found.push(v);
+    return true;
+  }
   if (typeof v === "boolean" || typeof v === "number") return true; // flags and counts cannot be paths
-  if (Array.isArray(v)) return v.every((x) => collect(x, underPathKey, found));
+  if (Array.isArray(v)) return v.every((x) => collect(x, underPathKey, found, underUrlKey));
   if (v && typeof v === "object") {
     return Object.entries(v).every(([k, x]) => {
       const isPath = underPathKey || PATH_KEY.test(k);
-      return !isPath && FREE_TEXT_KEY.test(k) ? true : collect(x, isPath, found);
+      return !isPath && FREE_TEXT_KEY.test(k) ? true : collect(x, isPath, found, underUrlKey || URL_KEY.test(k));
     });
   }
   return !underPathKey;

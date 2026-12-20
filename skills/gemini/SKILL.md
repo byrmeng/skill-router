@@ -21,6 +21,9 @@ description: Hands jobs to the user's Gemini through the agy CLI - web research,
    - `error: "guard-not-running"` -> containment did not engage, so agy was stopped and nothing was collected. Tell the user plainly; `jobDir` still holds a folder with copies of their files: offer to delete it. Do not retry. Containment depends on agy's hook format and agy updates itself, so this can appear after an agy update: report it, don't work around it.
    - `secret file refused: …` -> `.env*` and key files never go to Google. Do not rename or copy the file to get around it.
    - `session-stale` -> agy, Node or this plugin changed since round 1, so the guard can no longer be trusted for this session. Nothing was sent. Offer to `end` it and start a new one with the current files.
+   - `collect-failed: …` -> Gemini's work is still in `jobDir` (`out/`). Fix the cause (disk, locked file) and continue the session, which collects it again.
+   - `dest not usable: …` -> nothing was sent; choose another `--dest`.
+   - `input names clash: …` -> nothing was sent; use the same `--base` as before.
    - `session not found` -> ended, or the temp folder was cleaned. Start a new session.
    - `unknown class: …`, `input not found: …`, `file outside --base: …`, `input is not a file: …`, `prompt file not found: …` -> fix the call (class name, `--files` or `--prompt @file` path) and retry; nothing was sent.
    - `quotaLow` -> mention that Gemini quota is low.
@@ -55,8 +58,8 @@ For a video, Gemini writes the scene images and the montage code (Remotion or wh
 3. **Read all the code before running it.** Rendering executes Gemini's code on this machine and the guard does not cover that. Do not run code that uses a shell, the file system or the network, adds dependencies or has install scripts: ask Gemini for a version without it.
 4. **Apply**: results are in `roundDir`, never in the project. Copy them in yourself; if the project is not in git, first copy any file you change. Copy each `images[].file` under its `name`, which the code refers to. Never touch finished outputs the user did not mention.
 5. **Check the images** against the real product. Gemini's pictures have had wrong dates and pin names; use real photos or renders for close-ups.
-6. **Type-check, render, look at it yourself**, then make a small preview: `ffmpeg -i full.mp4 -vf scale=540:-2 -crf 30 preview.mp4`. 16 MB has worked.
-7. **Next round**: `G run --continue <session> --files preview.mp4 --prompt "<what to watch for, what to fix>"`. Files sent again replace the old copy; use the same `--base` for code files. Send the project's current version of any file you changed.
+6. **Type-check, render, look at it yourself**, then make a small preview: `ffmpeg -i full.mp4 -vf scale=540:-2 -crf 30 preview.mp4`. 16 MB has worked. Put the preview inside the `--base` folder if you use one.
+7. **Next round**: `G run --continue <session> --files preview.mp4 --prompt "<what to watch for, what to fix>"`. Files sent again replace their old copy. If round 1 used `--base`, pass the same one; every file must be inside it. Send the project's current version of any file you changed.
 8. **Stop** when no real problem is left or after 3 rounds. Show the user the video, what changed and what is doubtful. Their remarks start a new round.
 9. `G end <session>` when the user accepts the work: the job folder holds copies of their files. `G sessions` lists open ones.
 

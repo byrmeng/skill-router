@@ -90,6 +90,8 @@ nothing is collected and the session cannot be continued. Accepted risk: an agy 
 - Timeout: files already written are collected, the round is marked `truncated`, and it can be continued.
 - Missing job folder (temp cleaned): `session not found`.
 
+- Collecting fails (disk, locked file): the work stays in the job folder and the session; the next round collects it.
+
 ## Testing
 
 - Unit tests with the fake agy: resume arguments, changed files only, `--base`, refused secrets, stale session, `end`.

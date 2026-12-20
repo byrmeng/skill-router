@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { findAgy, runAgy, startAgy, parseResult, parseUsage } from "./gemini/agy.mjs";
 import { loadState, saveState, classConfig, capabilities, learn, nextModel } from "./gemini/store.mjs";
 import { assertNotSecret, makeJob, stageFiles, buildPrompt, collectOutputs, collectArtifactImages, collectRound, listArtifactImages, isTruncated, removeJob } from "./gemini/job.mjs";
-import { changedOutputs, endSession, fingerprint, listSessions, loadSession, saveSession } from "./gemini/session.mjs";
+import { changedOutputs, endSession, fingerprint, hashOutputs, listSessions, loadSession, saveSession } from "./gemini/session.mjs";
 
 const QUOTA_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_TIMEOUT_S = 180;
@@ -117,7 +117,8 @@ async function run(args) {
   }
 
   // Later rounds cannot prove the guard up front (agy reports no session start), so nothing it depends on may have changed.
-  if (previous && fingerprint(previous.job.root, agyPath) !== previous.session.fingerprint) return out({ ok: false, error: "session-stale" });
+  const stale = () => Boolean(previous) && fingerprint(previous.job.root, agyPath) !== previous.session.fingerprint;
+  if (stale()) return out({ ok: false, error: "session-stale" });
 
   let loggedIn = true;
   if (state.agy?.loggedIn === false || !quotaFresh(state)) ({ loggedIn } = await checkUsage(agyPath, state));
@@ -126,13 +127,21 @@ async function run(args) {
   if (weekly === 0 || fiveHour === 0) return out({ ok: false, error: "quota", quota: state.quota });
   const quotaLow = (weekly ?? 100) < 10 || (fiveHour ?? 100) < 10;
 
+  // Again: the quota check starts agy, and agy may update itself then.
+  if (stale()) return out({ ok: false, error: "session-stale" });
+
+  const dest = path.resolve(arg("dest", args) || previous?.session.dest || process.cwd());
+  if (scene) {
+    try { fs.mkdirSync(dest, { recursive: true }); } catch (e) { return out({ ok: false, error: `dest not usable: ${e.message}` }); }
+  }
+
   const model = previous ? previous.session.model : arg("model", args) || cfg.model;
   const t = Number(arg("timeout", args)) > 0 ? Number(arg("timeout", args)) : cfg.timeout || DEFAULT_TIMEOUT_S;
   const base = arg("base", args) && path.resolve(arg("base", args));
   const inputs = list(arg("files", args)).map((f) => path.resolve(f));
   let job;
   try {
-    job = previous ? { ...previous.job, staged: stageFiles(previous.job.inDir, inputs, { base, replace: true }) } : makeJob(cls, cfg, inputs, { base });
+    job = previous ? { ...previous.job, staged: stageFiles(previous.job.inDir, inputs, { base, known: previous.session.staged }) } : makeJob(cls, cfg, inputs, { base });
   }
   catch (e) { if (INPUT_ERROR.test(e.message)) return out({ ok: false, error: e.message }); throw e; }
 
@@ -142,6 +151,9 @@ async function run(args) {
     const prompt = buildPrompt(cfg, job, userPrompt, { resumed: Boolean(previous) });
     const proof = previous ? previous.session.fingerprint : fingerprint(job.root, agyPath);
     const logged = guardLogText(job).length;
+    const before = scene ? hashOutputs(job.outDir) : null;
+    const stamped = (f) => `${f}:${fs.statSync(f).mtimeMs}`;
+    const imagesBefore = new Set(previous ? listArtifactImages(previous.session.artifactDirs, 0).map(stamped) : []);
     const startedAt = Date.now() - 1000;
     const agy = startAgy(agyPath, ["-p", prompt, "--output-format", "json", "--print-timeout", `${t}s`, "--model", model,
       ...(cfg.mode === "plan" ? ["--mode", "plan"] : []), ...(previous ? ["--conversation", previous.session.conversationId] : [])], { cwd: job.root, timeoutMs: (t + 30) * 1000 });
@@ -152,10 +164,11 @@ async function run(args) {
     const parsed = parseResult(r);
     const guard = readGuardLog(job, logged);
     const artifactDirs = [...new Set([...(previous?.session.artifactDirs || []), ...guard.artifactDirs])];
+    const newImages = scene ? listArtifactImages(artifactDirs, startedAt).filter((f) => !imagesBefore.has(stamped(f))) : [];
+    const producedNow = scene && (newImages.length > 0 || changedOutputs(job.outDir, before).changed.length > 0);
     const changes = scene ? changedOutputs(job.outDir, previous?.session.outHashes || {}) : null;
-    const newImages = scene ? listArtifactImages(artifactDirs, startedAt) : [];
     // A later round that produced something without a single guard line ran unguarded.
-    const guarded = previous ? guard.active || !(changes.changed.length || newImages.length) : guard.started;
+    const guarded = previous ? guard.active || !producedNow : guard.started;
     if (!guarded) {
       // agy never ran the guard hook: nothing was contained, so collect nothing and keep the folder for inspection.
       keepJob = true;
@@ -163,28 +176,38 @@ async function run(args) {
       return out({ ok: false, error: "guard-not-running", jobDir: job.root });
     }
     const guardDenials = guard.denials;
-    const dest = path.resolve(arg("dest", args) || previous?.session.dest || process.cwd());
     const round = previous ? previous.session.round + 1 : 1;
-    const collected = scene ? collectRound(job, changes.changed, newImages, dest, round) : null;
+    let session = null, collected = null;
+    if (scene) {
+      // agy names the artifact folder after the conversation: the fallback when a timed-out round returns no id.
+      const conversationId = previous?.session.conversationId || parsed.conversationId || (artifactDirs[0] && path.basename(artifactDirs[0]));
+      const now = new Date().toISOString();
+      const staged = { ...previous?.session.staged };
+      job.staged.forEach((p, i) => { staged[inputs[i]] = path.relative(job.inDir, p).split(path.sep).join("/"); });
+      // imagesSince: start of the oldest round whose results could not be collected; null when all are.
+      const pending = previous?.session.imagesSince;
+      const imagesSince = pending || startedAt;
+      if (previous || (args.includes("--session") && conversationId)) {
+        session = { id: path.basename(job.root), conversationId, class: cls, model, round: round - 1, dest, artifactDirs, staged, imagesSince,
+          outHashes: previous?.session.outHashes || {}, fingerprint: proof, createdAt: previous?.session.createdAt || now, updatedAt: now };
+        saveSession(job.root, session); // before collecting, so a failure there loses nothing
+        keepJob = true;
+      }
+      try {
+        collected = collectRound(job, changes.changed, pending ? listArtifactImages(artifactDirs, pending) : newImages, dest, round);
+      } catch (e) {
+        keepJob = true;
+        return out({ ok: false, error: `collect-failed: ${e.message}`, response: parsed.response, guardDenials, jobDir: job.root, ...(session ? { session: session.id } : {}) });
+      }
+      if (session) saveSession(job.root, { ...session, round, outHashes: changes.hashes, imagesSince: null });
+    }
     const files = scene ? collected.files : collectOutputs(job, dest);
     if (cls === "image") files.push(...collectArtifactImages(guard.artifactDirs, dest, startedAt));
     const truncated = isTruncated(parsed);
     const result = { ok: parsed.status === "SUCCESS" || (truncated && !parsed.error), class: cls, model,
       response: parsed.response, files, guardDenials, deniedActions: parsed.deniedActions, truncated };
     if (parsed.error) result.error = parsed.error;
-    if (scene) {
-      Object.assign(result, { round, roundDir: collected.roundDir, images: collected.images });
-      // agy names the artifact folder after the conversation: the fallback when a timed-out round returns no id.
-      const conversationId = previous?.session.conversationId || parsed.conversationId || (artifactDirs[0] && path.basename(artifactDirs[0]));
-      if (previous || (args.includes("--session") && conversationId)) {
-        const now = new Date().toISOString();
-        const id = path.basename(job.root);
-        saveSession(job.root, { id, conversationId, class: cls, model, round, dest, artifactDirs, outHashes: changes.hashes, fingerprint: proof,
-          createdAt: previous?.session.createdAt || now, updatedAt: now });
-        keepJob = true;
-        result.session = id;
-      }
-    }
+    if (scene) Object.assign(result, { round, roundDir: collected.roundDir, images: collected.images }, session ? { session: session.id } : {});
     if (truncated || r.timedOut) {
       const next = !cfg.commands && !scene ? nextModel(model) : null;
       if (next) result.suggestedRetry = { model: next };
