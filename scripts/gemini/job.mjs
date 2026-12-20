@@ -99,12 +99,13 @@ export function makeJob(cls, cfg, files, { guardPath = GUARD, base } = {}) {
 
 // Folders are named relative to the working folder: the absolute temp path holds the user name.
 // resumed: a later round of the same conversation, so only the files added now are named.
+// job.intro: says what is in in/ when the files were put there by something else (a review).
 export function buildPrompt(cfg, job, userPrompt, { resumed = false } = {}) {
   const names = job.staged.map((p) => path.relative(job.inDir, p).split(path.sep).join("/"));
   const first = names.length ? `Input files are in the in/ folder of the working folder: ${names.join(", ")}.` : "There are no input files (in/ is empty).";
   const later = names.length ? `New or updated input files in in/: ${names.join(", ")}.` : "No new input files.";
   const lines = [
-    resumed ? later : first,
+    job.intro || (resumed ? later : first),
     "Write any output files only into the out/ folder of the working folder.",
   ];
   if (!cfg.commands) lines.push("Do not run shell commands.");

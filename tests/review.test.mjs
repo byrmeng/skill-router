@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { gather } from "../scripts/gemini/review.mjs";
+import { gather, parseFindings } from "../scripts/gemini/review.mjs";
 import { findSecrets } from "../scripts/gemini/secrets.mjs";
 
 // ---------- secrets ----------
@@ -262,4 +262,123 @@ test("cli review class: never always, never through run", () => {
   assert.equal(b.cli(["always", "--class", "review"]).error, "review jobs always ask");
   assert.equal(b.cli(["run", "--class", "review", "--prompt", "x"]).error, "use review prepare");
   assert.deepEqual(b.calls(), []);
+});
+
+const finding = (extra = {}) => ({ file: "a.js", line: 2, quote: "const bad = 1;", kind: "bug", severity: "high", problem: "p", scenario: "s", fix: "f", ...extra });
+const prepared = (b, ...extra) => b.cli(["review", "prepare", ...extra]).id;
+const send = (b, id, response, env = {}, extra = []) => b.cli(["review", "send", id, ...extra], { FAKE_AGY_RESPONSE: typeof response === "string" ? response : JSON.stringify(response), ...env });
+
+test("cli send returns findings from the approved copy and removes the folder", () => {
+  const b = bench();
+  const id = prepared(b);
+  put(b.project, { "a.js": "changed after the approval\n" });
+  const r = send(b, id, [finding()], {}, ["--prompt", "it counts things"]);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.parsed, true);
+  assert.deepEqual(r.findings, [{ ...finding(), located: true }]);
+  assert.ok(!("response" in r));
+  assert.deepEqual(b.jobs(), []);
+  const { args } = b.calls()[0];
+  assert.equal(value(args, "--model"), "gemini-4-neon-high");
+  assert.equal(value(args, "--mode"), "plan");
+  assert.equal(value(args, "--print-timeout"), "600s");
+  assert.match(value(args, "-p"), /in\/changes\.diff/);
+  assert.match(value(args, "-p"), /it counts things/);
+  assert.equal(b.cli(["review", "send", id]).error, "review not found");
+});
+
+test("cli send: a security review uses the stronger model", () => {
+  const b = bench();
+  const r = send(b, prepared(b, "--security", "--all"), []);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.findings, []);
+  const { args } = b.calls()[0];
+  assert.equal(value(args, "--model"), "gemini-4-carbon-high");
+  assert.doesNotMatch(value(args, "-p"), /changes\.diff/);
+});
+
+test("cli send: what Gemini writes to out/ never reaches the project", () => {
+  const b = bench();
+  const r = send(b, prepared(b), [], { FAKE_AGY_MODE: "write" });
+  assert.equal(r.ok, true);
+  assert.ok(!fs.existsSync(path.join(b.project, "result.txt")));
+});
+
+test("cli send keeps the prepared review when it did not work", () => {
+  const b = bench();
+  const id = prepared(b);
+  const zero = "Gemini Models\tWeekly Limit Remaining\t0%\tx\nGemini Models\tFive Hour Limit Remaining\t100%\tx\n";
+  assert.equal(send(b, id, [], { FAKE_AGY_USAGE: zero }).error, "quota");
+  fs.rmSync(path.join(b.home, "gemini.json")); // the cached quota
+  const late = send(b, id, [], { FAKE_AGY_MODE: "timeout" });
+  assert.equal(late.ok, false);
+  assert.equal(late.truncated, true);
+  assert.equal(b.cli(["sessions"]).reviews.length, 1);
+  assert.equal(send(b, id, [finding()]).findings.length, 1);
+  assert.deepEqual(b.jobs(), []);
+});
+
+test("cli send: the guard must start again on a second try", () => {
+  const b = bench();
+  const id = prepared(b);
+  send(b, id, [], { FAKE_AGY_MODE: "timeout" });
+  const r = send(b, id, [finding()], { FAKE_AGY_HOOKS: "0" });
+  assert.equal(r.ok, false);
+  assert.equal(r.error, "guard-not-running");
+  assert.ok(!("findings" in r));
+  assert.equal(b.cli(["review", "send", id]).error, "review not found");
+  assert.ok(fs.existsSync(r.jobDir));
+});
+
+// ---------- findings ----------
+function answer(response, files = { "a.js": "one\n  const bad = 1;\nthree\n" }, diff = "") {
+  const inDir = mkTmp("gemini-find-");
+  put(path.join(inDir, "files"), files);
+  if (diff) put(inDir, { "changes.diff": diff });
+  return parseFindings(typeof response === "string" ? response : JSON.stringify(response), { files: Object.keys(files), context: [] }, inDir);
+}
+
+test("findings: line ends and indentation do not matter, a wrong line number is corrected", () => {
+  const r = answer([finding({ line: 40, quote: "    const bad = 1;  " })], { "a.js": "const bad = 1;\r\nx\r\n\tconst bad = 1;\r\n" });
+  assert.deepEqual([r.findings[0].located, r.findings[0].line], [true, 3]);
+  assert.equal(answer([finding({ quote: "bad = 1" })]).findings[0].located, false, "a short piece proves nothing");
+  assert.equal(answer([finding({ quote: "const bad = " })]).findings[0].located, true, "a longer piece does");
+});
+
+test("findings: an invented quote or file is not located", () => {
+  assert.equal(answer([finding({ quote: "eval(userInput)" })]).findings[0].located, false);
+  assert.equal(answer([finding({ quote: "" })]).findings[0].located, false);
+  for (const file of ["other.js", "../../etc/passwd", "C:/x"]) assert.equal(answer([finding({ file })]).findings[0].located, false, file);
+});
+
+test("findings: a removed line is located through the diff", () => {
+  const r = answer([finding({ quote: "checkPassword(user);" })], undefined, "--- a/a.js\n+++ b/a.js\n@@ -1,2 +1 @@\n-  checkPassword(user);\n one\n");
+  assert.equal(r.findings[0].located, true);
+});
+
+test("findings: fenced, wrapped and surrounded answers are parsed", () => {
+  const json = JSON.stringify([finding()]);
+  for (const t of ["```json\n" + json + "\n```", `I looked at [a.js] and found:\n${json}\nThat is all.`, `{"findings": ${json}}`, "Let me check.\n" + json]) {
+    const r = answer(t);
+    assert.equal(r.parsed, true, t);
+    assert.equal(r.findings.length, 1, t);
+  }
+  assert.deepEqual(answer("[]"), { parsed: true, findings: [] });
+});
+
+test("findings: unreadable answers and odd entries", () => {
+  assert.deepEqual(answer("There is a bug in a.js [line 2]."), { parsed: false, findings: [] });
+  assert.deepEqual(answer(""), { parsed: false, findings: [] });
+  const r = answer([finding({ severity: "critical!!", kind: "style", file: "in/files/a.js", line: "2" }), "text", null, { file: "a.js" }, { problem: "no file" }]);
+  assert.equal(r.findings.length, 1);
+  assert.deepEqual([r.findings[0].severity, r.findings[0].kind, r.findings[0].file, r.findings[0].line], ["medium", "bug", "a.js", 2]);
+});
+
+test("cli send: an unreadable answer is returned raw, a sentence about plans inside JSON is not a cut-off", () => {
+  const b = bench();
+  const raw = send(b, prepared(b), "Bug in a.js.\nLine 2 is wrong.\nFix it.");
+  assert.deepEqual([raw.ok, raw.parsed, raw.response], [true, false, "Bug in a.js.\nLine 2 is wrong.\nFix it."]);
+  const r = send(b, prepared(b), [finding({ problem: "Let me in: no login check" })]);
+  assert.deepEqual([r.ok, r.truncated, r.findings.length], [true, false, 1]);
+  assert.deepEqual(b.jobs(), []);
 });

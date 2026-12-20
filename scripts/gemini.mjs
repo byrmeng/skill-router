@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url";
 import { findAgy, runAgy, startAgy, parseResult, parseUsage } from "./gemini/agy.mjs";
 import { loadState, saveState, classConfig, capabilities, learn, nextModel } from "./gemini/store.mjs";
 import { assertNotSecret, makeJob, stageFiles, buildPrompt, collectOutputs, collectArtifactImages, collectRound, listArtifactImages, isTruncated, removeJob } from "./gemini/job.mjs";
-import { gather, prepareReview, ReviewError } from "./gemini/review.mjs";
-import { changedOutputs, endSession, fingerprint, hashOutputs, listReviews, listSessions, loadSession, saveSession } from "./gemini/session.mjs";
+import { gather, parseFindings, prepareReview, reviewIntro, reviewPrompt, ReviewError } from "./gemini/review.mjs";
+import { changedOutputs, endSession, fingerprint, hashOutputs, listReviews, listSessions, loadReview, loadSession, saveSession } from "./gemini/session.mjs";
 
 const QUOTA_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_TIMEOUT_S = 180;
@@ -95,64 +95,71 @@ async function guardStarted(job, done, waitMs) {
   }
 }
 
-async function run(args) {
-  const resuming = args.includes("--continue");
-  const promptArg = arg("prompt", args);
-  if ((!resuming && !arg("class", args)) || promptArg === undefined) {
+// The prompt text, or the content of @file.
+function readPrompt(value) {
+  if (!value.startsWith("@")) return value;
+  const file = value.slice(1);
+  assertNotSecret(file);
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) throw new Error(`prompt file not found: ${file}`);
+  return fs.readFileSync(file, "utf8");
+}
+
+// prepared: { job, cls, model, prompt } - a job folder that is already filled (a review); it is kept, whatever happens.
+async function runJob(args, prepared = null) {
+  const resuming = !prepared && args.includes("--continue");
+  const promptArg = prepared ? prepared.prompt : arg("prompt", args);
+  if (!prepared && (!resuming && !arg("class", args) || promptArg === undefined)) {
     process.stderr.write(`gemini run: --class (or --continue) and --prompt are required\n${USAGE}\n`);
     process.exit(1);
   }
   const state = loadState();
   const agyPath = findAgy();
-  if (!agyPath) return out({ ok: false, error: "agy-missing", install: state.install });
+  if (!agyPath) return { ok: false, error: "agy-missing", install: state.install };
 
   const previous = resuming ? loadSession(arg("continue", args)) : null;
-  if (resuming && !previous) return out({ ok: false, error: "session not found" });
-  const cls = previous ? previous.session.class : arg("class", args);
-  if (cls === "review") return out({ ok: false, error: "use review prepare" });
+  if (resuming && !previous) return { ok: false, error: "session not found" };
+  const cls = prepared ? prepared.cls : previous ? previous.session.class : arg("class", args);
+  if (cls === "review" && !prepared) return { ok: false, error: "use review prepare" };
   const scene = cls === "scene";
-  if (args.includes("--session") && !scene) return out({ ok: false, error: "--session is only for class scene" });
+  if (args.includes("--session") && !scene) return { ok: false, error: "--session is only for class scene" };
   let cfg;
-  try { cfg = classConfig(cls, state); } catch (e) { return out({ ok: false, error: e.message }); }
+  try { cfg = classConfig(cls, state); } catch (e) { return { ok: false, error: e.message }; }
   let userPrompt = promptArg;
-  if (promptArg.startsWith("@")) {
-    const file = promptArg.slice(1);
-    try { assertNotSecret(file); } catch (e) { return out({ ok: false, error: e.message }); }
-    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return out({ ok: false, error: `prompt file not found: ${file}` });
-    userPrompt = fs.readFileSync(file, "utf8");
+  if (!prepared) {
+    try { userPrompt = readPrompt(promptArg); } catch (e) { return { ok: false, error: e.message }; }
   }
 
   // Later rounds cannot prove the guard up front (agy reports no session start), so nothing it depends on may have changed.
   const stale = () => Boolean(previous) && fingerprint(previous.job.root, agyPath) !== previous.session.fingerprint;
-  if (stale()) return out({ ok: false, error: "session-stale" });
+  if (stale()) return { ok: false, error: "session-stale" };
 
   let loggedIn = true;
   if (state.agy?.loggedIn === false || !quotaFresh(state)) ({ loggedIn } = await checkUsage(agyPath, state));
-  if (!loggedIn) return out({ ok: false, error: "not-logged-in" });
+  if (!loggedIn) return { ok: false, error: "not-logged-in" };
   const { weekly, fiveHour } = state.quota;
-  if (weekly === 0 || fiveHour === 0) return out({ ok: false, error: "quota", quota: state.quota });
+  if (weekly === 0 || fiveHour === 0) return { ok: false, error: "quota", quota: state.quota };
   const quotaLow = (weekly ?? 100) < 10 || (fiveHour ?? 100) < 10;
 
   // Again: the quota check starts agy, and agy may update itself then.
-  if (stale()) return out({ ok: false, error: "session-stale" });
+  if (stale()) return { ok: false, error: "session-stale" };
 
   const dest = path.resolve(arg("dest", args) || previous?.session.dest || process.cwd());
   if (scene) {
-    try { fs.mkdirSync(dest, { recursive: true }); } catch (e) { return out({ ok: false, error: `dest not usable: ${e.message}` }); }
+    try { fs.mkdirSync(dest, { recursive: true }); } catch (e) { return { ok: false, error: `dest not usable: ${e.message}` }; }
   }
 
-  const model = previous ? previous.session.model : arg("model", args) || cfg.model;
+  const model = prepared ? prepared.model : previous ? previous.session.model : arg("model", args) || cfg.model;
   const t = Number(arg("timeout", args)) > 0 ? Number(arg("timeout", args)) : cfg.timeout || DEFAULT_TIMEOUT_S;
   const base = arg("base", args) && path.resolve(arg("base", args));
   const inputs = list(arg("files", args)).map((f) => path.resolve(f));
   let job;
   try {
-    job = previous ? { ...previous.job, staged: stageFiles(previous.job.inDir, inputs, { base, known: previous.session.staged }) } : makeJob(cls, cfg, inputs, { base });
+    job = prepared ? prepared.job : previous ? { ...previous.job, staged: stageFiles(previous.job.inDir, inputs, { base, known: previous.session.staged }) } : makeJob(cls, cfg, inputs, { base });
   }
-  catch (e) { if (INPUT_ERROR.test(e.message)) return out({ ok: false, error: e.message }); throw e; }
+  catch (e) { if (INPUT_ERROR.test(e.message)) return { ok: false, error: e.message }; throw e; }
 
   const keep = args.includes("--keep");
-  let keepJob = keep || Boolean(previous);
+  let keepJob = keep || Boolean(previous) || Boolean(prepared);
   try {
     const prompt = buildPrompt(cfg, job, userPrompt, { resumed: Boolean(previous) });
     const proof = previous ? previous.session.fingerprint : fingerprint(job.root, agyPath);
@@ -179,7 +186,7 @@ async function run(args) {
       // agy never ran the guard hook: nothing was contained, so collect nothing and keep the folder for inspection.
       keepJob = true;
       if (previous) fs.rmSync(path.join(job.root, "session.json"), { force: true }); // never continue it
-      return out({ ok: false, error: "guard-not-running", jobDir: job.root });
+      return { ok: false, error: "guard-not-running", jobDir: job.root };
     }
     const guardDenials = guard.denials;
     const round = previous ? previous.session.round + 1 : 1;
@@ -203,11 +210,11 @@ async function run(args) {
         collected = collectRound(job, changes.changed, pending ? listArtifactImages(artifactDirs, pending) : newImages, dest, round);
       } catch (e) {
         keepJob = true;
-        return out({ ok: false, error: `collect-failed: ${e.message}`, response: parsed.response, guardDenials, jobDir: job.root, ...(session ? { session: session.id } : {}) });
+        return { ok: false, error: `collect-failed: ${e.message}`, response: parsed.response, guardDenials, jobDir: job.root, ...(session ? { session: session.id } : {}) };
       }
       if (session) saveSession(job.root, { ...session, round, outHashes: changes.hashes, imagesSince: null });
     }
-    const files = scene ? collected.files : collectOutputs(job, dest);
+    const files = scene ? collected.files : prepared ? [] : collectOutputs(job, dest);
     if (cls === "image") files.push(...collectArtifactImages(guard.artifactDirs, dest, startedAt));
     const truncated = isTruncated(parsed);
     const result = { ok: parsed.status === "SUCCESS" || (truncated && !parsed.error), class: cls, model,
@@ -215,17 +222,19 @@ async function run(args) {
     if (parsed.error) result.error = parsed.error;
     if (scene) Object.assign(result, { round, roundDir: collected.roundDir, images: collected.images }, session ? { session: session.id } : {});
     if (truncated || r.timedOut) {
-      const next = !cfg.commands && !scene ? nextModel(model) : null;
+      const next = !cfg.commands && !scene && !prepared ? nextModel(model) : null;
       if (next) result.suggestedRetry = { model: next };
     }
     if (quotaLow) result.quotaLow = true;
     result.usage = parsed.usage ?? null;
     if (keep) result.jobDir = job.root;
-    return out(result);
+    return result;
   } finally {
     if (!keepJob) removeJob(job);
   }
 }
+
+const run = async (args) => out(await runJob(args));
 
 function reviewPrepare(args) {
   const options = { staged: args.includes("--staged"), all: args.includes("--all"), security: args.includes("--security") };
@@ -245,6 +254,35 @@ function reviewPrepare(args) {
   }
 }
 
+async function reviewSend(args) {
+  const found = loadReview(args[0]);
+  if (!found) return out({ ok: false, error: "review not found" });
+  const { review, job } = found;
+  let text = "";
+  if (args.includes("--prompt")) {
+    try { text = readPrompt(arg("prompt", args) ?? ""); } catch (e) { return out({ ok: false, error: e.message }); }
+  }
+  // Leftovers of an earlier try: an old guard log would count as proof that the guard runs now.
+  fs.rmSync(path.join(job.root, "guard.log"), { force: true });
+  fs.rmSync(job.outDir, { recursive: true, force: true });
+  fs.mkdirSync(job.outDir);
+  job.intro = reviewIntro(review, fs.existsSync(path.join(job.inDir, "changes.diff")));
+  const cfg = classConfig("review", loadState());
+  const model = review.security ? cfg.securityModel : cfg.model;
+  const r = await runJob(args, { job, cls: "review", model, prompt: reviewPrompt(review, text) });
+  if (r.error === "guard-not-running") {
+    fs.rmSync(path.join(job.root, "review.json"), { force: true }); // never send it again
+    return out({ ...r, id: review.id });
+  }
+  if (r.response === undefined) return out({ ...r, id: review.id }); // nothing was sent
+  const answer = parseFindings(r.response, review, job.inDir);
+  const truncated = r.truncated && !answer.parsed;
+  const { ok, error, guardDenials, deniedActions, quotaLow, usage } = r;
+  if (ok && !truncated) removeJob(job);
+  return out({ ok: ok && !truncated, id: review.id, model, ...(error ? { error } : {}), ...answer, ...(answer.parsed ? {} : { response: r.response }),
+    files: review.files, guardDenials, deniedActions, truncated, ...(quotaLow ? { quotaLow } : {}), usage });
+}
+
 export async function main(argv) {
   const [cmd, ...args] = argv;
   switch (cmd) {
@@ -252,6 +290,7 @@ export async function main(argv) {
     case "run": return run(args);
     case "review": {
       if (args[0] === "prepare") return reviewPrepare(args.slice(1));
+      if (args[0] === "send") return reviewSend(args.slice(1));
       process.stderr.write(`gemini review: prepare or send\n${USAGE}\n`);
       process.exit(1);
     }
