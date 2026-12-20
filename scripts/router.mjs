@@ -9,6 +9,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { findAgy } from "./gemini/agy.mjs";
 import { loadState, saveState } from "./gemini/store.mjs";
+import { FEATURES, VERSION, isNewer, newFeatures } from "./features.mjs";
 
 const HOME = os.homedir();
 const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, ".claude");
@@ -512,12 +513,50 @@ function geminiMessage(catalog) {
     "to the user's Gemini subscription; see the gemini skill. Record the answer with the gemini install-answer command.";
 }
 
+// The feature list with what is missing on this machine. Uses the stored login state; never starts agy.
+function features() {
+  const agyMissing = !findAgy() ? "agy not installed" : loadState().agy?.loggedIn === false ? "agy not logged in" : null;
+  return { version: VERSION, features: FEATURES.map((f) => {
+    const missing = f.needs === "agy" ? agyMissing : null;
+    return { ...f, ready: !missing, missing };
+  }) };
+}
+
+// Once after installing, and once after an update that brings features: tell the user what the plugin can do.
+// hadCatalog: the plugin was used before it kept this record, so this is an update from 0.4.1 or older.
+function featuresMessage(hadCatalog) {
+  const file = path.join(DATA_DIR, "features-seen.json");
+  let seen = null;
+  try { seen = String(JSON.parse(fs.readFileSync(file, "utf8")).version); } catch {}
+  if (!seen && hadCatalog) seen = "0.4.1";
+  if (seen && !isNewer(VERSION, seen)) return null;
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ version: VERSION }) + "\n");
+  } catch { return null; } // could not remember it: stay quiet rather than repeat it every session
+  const how = "At the end of your first reply, in the user's language and in 2-3 short lines,";
+  const more = "Say that /skill-router:features shows the whole list. Do not repeat this later.";
+  if (!seen) {
+    const say = ["profiles", "categorize", "gemini-review"].map((id) => `"${FEATURES.find((f) => f.id === id).say}"`).join(", ");
+    return { welcome: true, text: `skill-router: the plugin was just installed. ${how} tell the user what it does: it loads only the skills each project needs, and ` +
+      `with a Gemini subscription Claude can hand jobs to Gemini (research, media, images, video scenes, code review). Give these example sentences, translated: ${say}. ${more}` };
+  }
+  const fresh = newFeatures(FEATURES, seen, VERSION);
+  if (!fresh.length) return null;
+  return { welcome: false, text: `skill-router: the plugin was updated to ${VERSION}. ${how} name what is new: ` +
+    `${fresh.map((f) => `${f.name} (say "${f.say}")`).join("; ")}. ${more}` };
+}
+
 function hook() {
   let input = {};
   try { input = JSON.parse(fs.readFileSync(0, "utf8") || "{}"); } catch {}
   const cfg = loadConfig();
+  const hadCatalog = fs.existsSync(CATALOG);
   const { catalog } = refreshCatalog();
   const msgs = [];
+  let intro = null;
+  try { intro = featuresMessage(hadCatalog); } catch {}
+  if (intro) msgs.push(intro.text);
   const p = pending(catalog);
   if (p.length) {
     const names = p.slice(0, 12).map((i) => i.name).join(", ");
@@ -536,7 +575,8 @@ function hook() {
   if (hasProfile && cfg.growth !== "off") msgs.push(...growthMessages(root, cfg.growth));
   if (hasProfile && cfg.playbook !== false) { const pb = playbook(root); if (pb) msgs.push(pb); }
   try {
-    const g = geminiMessage(catalog);
+    const agyThere = catalog.externalTools?.agy?.installed;
+    const g = intro?.welcome && !agyThere ? null : geminiMessage(catalog); // a new user gets the install offer next time
     if (g) msgs.push(g);
   } catch {}
   if (!msgs.length) return;
@@ -566,6 +606,7 @@ const USAGE = `skill-router <command>
   playbook [dir]               the task → skill guide the hook gives Claude in this project
   status [dir]                 show the project's profile
   ignore [dir]                 stop suggesting a profile for this project
+  features                     what the plugin can do, and what is missing to use it
   config                       print the config path and values
   hook                         SessionStart hook entry point`;
 
@@ -643,6 +684,7 @@ export function main(argv) {
       if (!fs.existsSync(CONFIG)) writeJson(CONFIG, DEFAULT_CONFIG);
       return out({ path: CONFIG, ...loadConfig() });
     }
+    case "features": return out(features());
     case "hook": return hook();
     default: process.stdout.write(USAGE + "\n");
   }

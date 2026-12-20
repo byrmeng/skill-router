@@ -288,6 +288,7 @@ test("hook mentions the gemini skill when agy is installed", () => {
 
 test("hook offers agy install once", () => {
   const s = sandbox();
+  hookText(s); // the first session only welcomes
   assert.match(hookText(s), /offer to install agy/);
   assert.doesNotMatch(hookText(s), /offer to install agy/);
   const st = JSON.parse(fs.readFileSync(path.join(s.base, "home", "gemini.json"), "utf8"));

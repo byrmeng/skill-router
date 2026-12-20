@@ -8,6 +8,24 @@ Claude Code, kurulu her skill'in açıklamasını her oturumun bağlamına ekler
 
 skill-router kurulu her şeyin kategorilere ayrılmış bir kataloğunu tutar ve her projeye kendi profilini verir; böylece o projede yalnızca ilgili skill'ler yüklenir.
 
+## Ne diyebilirsiniz
+
+| Ne yapar | Ne dersiniz |
+|---|---|
+| Her projede yalnızca gereken skill'leri yükler, gerisini gizler | "Bu proje için skill'leri ayarla" <!-- feature:profiles --> |
+| Kurulu bütün skill'leri kategorilere ayırır, aynı işi yapanları gösterir | "Skill'lerimi kategorile" <!-- feature:categorize --> |
+| Projeye yeni bir dil ya da çatı eklenince uygun skill'leri önerir | "Skill'lerimden hangileri artık bu projeye uyuyor?" <!-- feature:growth --> |
+| Web araştırmasını Gemini aboneliğinize yaptırır; kaynakları Claude kontrol eder ★ | "Bunu Gemini'ye araştır" <!-- feature:gemini-research --> |
+| Gemini bir PDF'i, resmi, sesi ya da videoyu inceler, sorularınızı yanıtlar ★ | "Bu videoyu Gemini izleyip özetlesin" <!-- feature:gemini-media --> |
+| Gemini resim çizer ya da düzenler; Claude kontrol eder ★ | "Gemini bunun resmini çizsin" <!-- feature:gemini-images --> |
+| Gemini, siz onaylayınca bir betikle Word, Excel ya da PowerPoint dosyası hazırlar ★ | "Gemini bundan bir Word dosyası hazırlasın" <!-- feature:gemini-documents --> |
+| Gemini sahne görsellerini ve montaj kodunu yazar, Claude kontrol edip render alır, Gemini izleyip düzeltir ★ | "Bu videoyu Gemini ile yap" <!-- feature:gemini-scenes --> |
+| Gemini commit edilmemiş değişikliklerde hata arar; Claude her bulguyu doğrular ve düzeltme önerir ★ | "Commit'ten önce Gemini'ye incelet" <!-- feature:gemini-review --> |
+| Aynısını güvenlik açıkları için yapar; değişikliklere ya da bütün klasöre bakar ★ | "Gemini bu klasörde güvenlik açığı arasın" <!-- feature:gemini-security --> |
+| Plugin'in neler yapabildiğini ve neyin eksik olduğunu gösterir | "skill-router neler yapabiliyor?" <!-- feature:features --> |
+
+★ Gemini aboneliği ve Google'ın `agy` komutunu gerektirir (aşağıdaki Gemini bölümüne bakın). Claude Code'da `/skill-router:features` bu listeyi ve bilgisayarınızda neyin eksik olduğunu gösterir.
+
 ## Nasıl çalışır
 
 1. **Katalog.** `scan`, tüm kullanıcı skill'lerini (`~/.claude/skills`) ve etkin plugin'leri okur; ad, açıklama, boyut ve içerik özetini (hash) `~/.claude/skill-router/catalog.json` dosyasına yazar.

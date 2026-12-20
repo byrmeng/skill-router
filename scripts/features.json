@@ -1,0 +1,13 @@
+[
+  { "id": "profiles", "since": "0.2.0", "name": "Skills per project", "what": "Loads only the skills a project needs and hides the rest", "say": "Set up skills for this project", "needs": null },
+  { "id": "categorize", "since": "0.2.0", "name": "Skill catalog", "what": "Sorts every installed skill into categories and points out overlaps", "say": "Categorize my skills", "needs": null },
+  { "id": "growth", "since": "0.2.0", "name": "Grows with the project", "what": "Offers fitting skills when the project gets a new language or framework", "say": "Which of my skills fit this project now?", "needs": null },
+  { "id": "gemini-research", "since": "0.3.0", "name": "Web research with Gemini", "what": "Gives a web search to your Gemini subscription; Claude checks the sources", "say": "Have Gemini research this", "needs": "agy" },
+  { "id": "gemini-media", "since": "0.3.0", "name": "Read PDFs, pictures, audio and video", "what": "Gemini reads or watches a file and answers questions about it", "say": "Let Gemini watch this video and summarize it", "needs": "agy" },
+  { "id": "gemini-images", "since": "0.3.0", "name": "Make images", "what": "Gemini draws or edits a picture; Claude checks it", "say": "Have Gemini make a picture of this", "needs": "agy" },
+  { "id": "gemini-documents", "since": "0.3.0", "name": "Make documents", "what": "Gemini makes a Word, Excel or PowerPoint file with a script, after you confirm", "say": "Have Gemini make a Word file from this", "needs": "agy" },
+  { "id": "gemini-scenes", "since": "0.4.0", "name": "Video scenes in several rounds", "what": "Gemini writes scene images and montage code, Claude checks and renders, Gemini watches and corrects", "say": "Make this video with Gemini", "needs": "agy" },
+  { "id": "gemini-review", "since": "0.5.0", "name": "Review before a commit", "what": "Gemini looks for bugs in your uncommitted changes, Claude verifies each finding and suggests fixes", "say": "Have Gemini review this before I commit", "needs": "agy" },
+  { "id": "gemini-security", "since": "0.5.0", "name": "Security check", "what": "The same for security holes, in the changes or a whole folder", "say": "Have Gemini check this folder for security problems", "needs": "agy" },
+  { "id": "features", "since": "0.5.0", "name": "This list", "what": "Shows what the plugin can do and what is missing to use it", "say": "What can skill-router do?", "needs": null }
+]

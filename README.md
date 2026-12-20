@@ -8,6 +8,24 @@ Claude Code puts the description of every installed skill into every session. In
 
 skill-router keeps a categorized catalog of everything you have installed and gives each project its own profile, so only the relevant skills load there.
 
+## What you can say
+
+| It can | Say |
+|---|---|
+| Loads only the skills a project needs and hides the rest | "Set up skills for this project" <!-- feature:profiles --> |
+| Sorts every installed skill into categories and points out overlaps | "Categorize my skills" <!-- feature:categorize --> |
+| Offers fitting skills when the project gets a new language or framework | "Which of my skills fit this project now?" <!-- feature:growth --> |
+| Gives a web search to your Gemini subscription; Claude checks the sources ★ | "Have Gemini research this" <!-- feature:gemini-research --> |
+| Gemini reads or watches a file and answers questions about it ★ | "Let Gemini watch this video and summarize it" <!-- feature:gemini-media --> |
+| Gemini draws or edits a picture; Claude checks it ★ | "Have Gemini make a picture of this" <!-- feature:gemini-images --> |
+| Gemini makes a Word, Excel or PowerPoint file with a script, after you confirm ★ | "Have Gemini make a Word file from this" <!-- feature:gemini-documents --> |
+| Gemini writes scene images and montage code, Claude checks and renders, Gemini watches and corrects ★ | "Make this video with Gemini" <!-- feature:gemini-scenes --> |
+| Gemini looks for bugs in your uncommitted changes, Claude verifies each finding and suggests fixes ★ | "Have Gemini review this before I commit" <!-- feature:gemini-review --> |
+| The same for security holes, in the changes or a whole folder ★ | "Have Gemini check this folder for security problems" <!-- feature:gemini-security --> |
+| Shows what the plugin can do and what is missing to use it | "What can skill-router do?" <!-- feature:features --> |
+
+★ needs a Gemini subscription and Google's `agy`, see [Gemini as a sub-agent](#gemini-as-a-sub-agent). In Claude Code, `/skill-router:features` shows this list and what is missing on your machine.
+
 ## How it works
 
 1. **Catalog.** `scan` reads every user skill (`~/.claude/skills`) and every enabled plugin, and stores name, description, size and a content hash in `~/.claude/skill-router/catalog.json`.
