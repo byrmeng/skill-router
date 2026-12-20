@@ -75,6 +75,21 @@ test("guard confines path arguments of allowed tools too", () => {
   assert.equal(d("invoke_subagent", { TypeName: "image-generator", Prompt: "x", Paths: null }), "deny");
 });
 
+test("guard checks paths under name keys and relative escapes", () => {
+  const p = policy({ allowTools: ["generate_image", "read_url_content"] });
+  const d = (args, tool = "generate_image") => decide(call(tool, { Prompt: "a cat", ...args }), p).decision;
+  for (const key of ["ImageName", "Name", "Target"]) {
+    for (const bad of [path.join(tmp, "other", "me.jpg"), "~/me.jpg", "../me.jpg", "in/../../me.jpg", ".."]) {
+      assert.equal(d({ [key]: bad }), "deny", `${key}: ${bad}`);
+    }
+    assert.equal(d({ [key]: path.join(root, "in", "me.jpg") }), "allow");
+    assert.equal(d({ [key]: "robot_v1..2" }), "allow", "a plain name is not a path");
+  }
+  if (process.platform === "win32") assert.equal(d({ ImageName: "..\\..\\me.jpg" }), "deny");
+  assert.equal(d({ Prompt: "see ../notes" }), "allow", "Prompt is free text");
+  assert.equal(d({ Url: "https://example.com/a/../b" }, "read_url_content"), "allow", "web URLs are not local paths");
+});
+
 test("guard checks path-looking values under unlabelled keys", () => {
   const ok = path.join(root, "in", "a");
   assert.equal(decide(call("read_file", { Path: ok, Target: path.join(tmp, "other", "win.ini") }), policy()).decision, "deny");

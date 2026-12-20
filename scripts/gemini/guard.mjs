@@ -15,10 +15,12 @@ const PATH_KEY = /path|file|dir|uri/i;
 const deny = (reason) => ({ decision: "deny", reason });
 const allow = () => ({ decision: "allow" });
 
-const PATH_LIKE = /^([A-Za-z]:[\\/]|[/\\~]|file:)/i;
-// Keys whose values are prose, not paths (unless the key also names a path, e.g. FileName). `command`: the
-// command line of run_command, which only the document class may use and which the guard cannot contain anyway.
-const FREE_TEXT_KEY = /content|text|instruction|summary|description|query|pattern|replacement|diff|code|prompt|message|role|title|name|command/i;
+// Absolute, home-relative or file: values, plus anything with a ".." segment (web URLs aside).
+const PATH_LIKE = /^([A-Za-z]:[\\/]|[/\\~]|file:|(?!https?:\/\/)([\s\S]*[\\/])?\.\.([\\/]|$))/i;
+// Keys whose values are prose, not paths (unless the key also names a path, e.g. FileContent). Not `name`:
+// ImageName may hold a path. `command`: the command line of run_command, which only the document class may use
+// and which the guard cannot contain anyway.
+const FREE_TEXT_KEY = /content|text|instruction|summary|description|query|pattern|replacement|diff|code|prompt|message|role|title|command/i;
 
 // Throws on values that cannot be judged safely (the caller turns that into deny).
 function norm(p, root) {
