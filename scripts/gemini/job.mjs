@@ -25,9 +25,9 @@ export function freeName(dir, name) {
 
 // Files that usually hold secrets never go to Google, whatever the class.
 const SECRET = /^(\.env.*|.*\.pem|.*\.key|id_rsa.*|id_ed25519.*)$/i;
+export const isSecretName = (file) => SECRET.test(path.basename(file));
 export function assertNotSecret(file) {
-  const name = path.basename(file);
-  if (SECRET.test(name)) throw new Error(`secret file refused: ${name}`);
+  if (isSecretName(file)) throw new Error(`secret file refused: ${path.basename(file)}`);
 }
 
 // Where a file goes inside in/: its path relative to base, or just its name.

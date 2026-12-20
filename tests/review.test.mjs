@@ -1,6 +1,11 @@
 // Run: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { gather } from "../scripts/gemini/review.mjs";
 import { findSecrets } from "../scripts/gemini/secrets.mjs";
 
 // ---------- secrets ----------
@@ -27,4 +32,169 @@ test("findSecrets is quick on one very long line", () => {
   const t0 = Date.now();
   findSecrets("password".repeat(40000) + " ".repeat(40000));
   assert.ok(Date.now() - t0 < 2000);
+});
+
+// ---------- gather ----------
+const cleanup = [];
+const mkTmp = (prefix) => { const d = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix))); cleanup.push(d); return d; };
+process.on("exit", () => { for (const d of cleanup) fs.rmSync(d, { recursive: true, force: true }); });
+const put = (root, files) => { for (const [f, body] of Object.entries(files)) { const p = path.join(root, f); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, body); } };
+const git = (root, ...args) => execFileSync("git", ["-c", "core.autocrlf=false", ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+function repo(files, { commit = true } = {}) {
+  const root = mkTmp("gemini-review-");
+  put(root, files);
+  git(root, "init", "-q");
+  git(root, "config", "user.name", "Test"); git(root, "config", "user.email", "test@example.invalid"); git(root, "config", "core.autocrlf", "false");
+  if (commit) { git(root, "add", "-A"); git(root, "commit", "-qm", "one"); }
+  return root;
+}
+const names = (list) => list.map((x) => x.file).sort();
+const text = (r, f) => r.files.find((x) => x.file === f).content.toString("utf8");
+const reason = (r, f) => r.skipped.find((x) => x.file === f)?.reason;
+const PASS = "Zk39-" + "fjQ2-77ab";
+const pw = `password = "${PASS}"\n`;
+
+test("gather: default scope takes staged, unstaged and new files", () => {
+  const root = repo({ "a.js": "a1\n", "b.js": "b1\n", "same.js": "s\n", ".gitignore": "*.log\n" });
+  put(root, { "a.js": "a2\n", "b.js": "b2\n", "ş dosya.js": "new\n", "x.log": "log\n" });
+  git(root, "add", "b.js");
+  const r = gather(root, {});
+  assert.deepEqual(names(r.files), ["a.js", "b.js", "ş dosya.js"].sort());
+  assert.match(r.diff, /\+a2/); assert.match(r.diff, /\+b2/);
+  assert.equal(text(r, "ş dosya.js"), "new\n");
+  assert.ok(r.bytes > 0);
+});
+
+test("gather: staged scope sends the staged content", () => {
+  const root = repo({ "a.js": "v = 1\n", "b.js": "b\n" });
+  put(root, { "a.js": "v = 2\n" }); git(root, "add", "a.js");
+  put(root, { "a.js": "v = 3\n", "b.js": "not staged\n" });
+  const r = gather(root, { staged: true });
+  assert.deepEqual(names(r.files), ["a.js"]);
+  assert.equal(text(r, "a.js"), "v = 2\n");
+  assert.match(r.diff, /v = 2/); assert.doesNotMatch(r.diff, /v = 3/);
+});
+
+test("gather: a staged secret is caught after the working copy was cleaned", () => {
+  const root = repo({ "a.py": "x = 1\n", "b.py": "b\n" });
+  put(root, { "a.py": "x = 1\n" + pw, "b.py": "b2\n" }); git(root, "add", "-A");
+  put(root, { "a.py": "x = 1\n" });
+  const r = gather(root, { staged: true });
+  assert.deepEqual(r.secrets, [{ file: "a.py", line: 2, kind: "password" }]);
+  assert.deepEqual(names(r.files), ["b.py"]);
+  assert.doesNotMatch(r.diff, /a\.py/);
+});
+
+test("gather: a secret in a context file is caught, a clean context file is kept apart", () => {
+  const root = repo({ "a.js": "1\n", "conf.py": pw, "types.ts": "type A = 1\n" });
+  put(root, { "a.js": "2\n" });
+  const r = gather(root, { context: ["conf.py", "types.ts"] });
+  assert.deepEqual(r.secrets, [{ file: "conf.py", line: 1, kind: "password" }]);
+  assert.deepEqual(names(r.context), ["types.ts"]);
+  assert.deepEqual(names(r.files), ["a.js"]);
+});
+
+test("gather: a secret only in a removed line keeps the file out, and no value is returned", () => {
+  const root = repo({ "c.py": pw + "y = 1\n", "d.py": "d\n" });
+  put(root, { "c.py": "y = 1\n", "d.py": "d2\n" });
+  const r = gather(root, {});
+  assert.deepEqual(r.secrets, [{ file: "c.py", line: null, kind: "password" }]);
+  assert.deepEqual(names(r.files), ["d.py"]);
+  assert.doesNotMatch(r.diff, /c\.py/);
+  assert.ok(!JSON.stringify({ ...r, files: r.files.map((f) => f.content.toString()) }).includes(PASS));
+});
+
+test("gather: allow sends a flagged file but never .env", () => {
+  const root = repo({ "a.py": "1\n" });
+  put(root, { "a.py": pw, ".env": "A=1\n" });
+  const r = gather(root, { allow: ["a.py", ".env"] });
+  assert.deepEqual(names(r.files), ["a.py"]);
+  assert.deepEqual(r.secrets, []);
+  assert.equal(reason(r, ".env"), "secret file name");
+});
+
+test("gather: a deleted file is in the diff and in skipped", () => {
+  const root = repo({ "a.js": "gone line\n", "b.js": "b\n" });
+  fs.rmSync(path.join(root, "a.js"));
+  const r = gather(root, {});
+  assert.equal(reason(r, "a.js"), "deleted");
+  assert.match(r.diff, /-gone line/);
+  assert.deepEqual(r.files, []);
+});
+
+test("gather: binary, lock, generated, big and linked files are skipped", () => {
+  const root = repo({ "a.js": "1\n" });
+  put(root, { "a.js": "2\n", "pic.bin": Buffer.from([1, 0, 2]), "package-lock.json": "{}", "x.min.js": "x", "long.js": "y".repeat(5001),
+    "big.txt": "line\n".repeat(70000), "dist/out.js": "1", "sub/node_modules/m/i.js": "1" });
+  let linked = true;
+  try { fs.symlinkSync(path.join(root, "a.js"), path.join(root, "link.js")); } catch { linked = false; }
+  const r = gather(root, {});
+  assert.deepEqual(names(r.files), ["a.js"]);
+  const want = { "pic.bin": "binary", "package-lock.json": "lock file", "x.min.js": "generated", "long.js": "generated", "big.txt": "over 300 KB", "dist": "folder", "sub/node_modules": "folder" };
+  if (linked) want["link.js"] = "link";
+  assert.deepEqual(Object.fromEntries(r.skipped.map((s) => [s.file, s.reason])), want);
+});
+
+test("gather: works before the first commit", () => {
+  const root = repo({ "a.js": "1\n", "b.js": "2\n" }, { commit: false });
+  git(root, "add", "a.js");
+  assert.deepEqual(names(gather(root, {}).files), ["a.js", "b.js"]);
+  const staged = gather(root, { staged: true });
+  assert.deepEqual(names(staged.files), ["a.js"]);
+  assert.match(staged.diff, /\+1/);
+});
+
+test("gather: works from a subfolder, with names from the repository root", () => {
+  const root = repo({ "sub/a.js": "1\n", "sub/c.js": "c\n", "top.js": "1\n" });
+  put(root, { "sub/a.js": "2\n", "top.js": "2\n" });
+  const sub = path.join(root, "sub");
+  assert.deepEqual(names(gather(sub, { context: ["c.js"] }).files), ["sub/a.js", "top.js"]);
+  assert.deepEqual(names(gather(sub, { context: ["c.js"] }).context), ["sub/c.js"]);
+  assert.deepEqual(names(gather(sub, { files: ["a.js", "top.js"] }).files), ["sub/a.js", "top.js"]);
+});
+
+test("gather: without git", () => {
+  const root = mkTmp("gemini-nogit-");
+  put(root, { "a.js": "1\n", "src/b.js": "2\n", "node_modules/m/i.js": "3\n" });
+  assert.throws(() => gather(root, {}), { code: "not a git project" });
+  assert.throws(() => gather(root, { staged: true }), { code: "not a git project" });
+  const r = gather(root, { all: true });
+  assert.deepEqual(names(r.files), ["a.js", "src/b.js"]);
+  assert.equal(reason(r, "node_modules"), "folder");
+  assert.equal(r.diff, "");
+  assert.deepEqual(names(gather(root, { files: ["src/b.js"] }).files), ["src/b.js"]);
+});
+
+test("gather: the whole repository leaves ignored files out", () => {
+  const root = repo({ "a.js": "1\n", ".gitignore": "private/\n" });
+  put(root, { "private/p.js": "p\n", "new.js": "n\n" });
+  assert.deepEqual(names(gather(root, { all: true }).files), [".gitignore", "a.js", "new.js"]);
+});
+
+test("gather: errors", () => {
+  const root = repo({ "a.js": "1\n" });
+  assert.throws(() => gather(root, {}), { code: "nothing to review" });
+  assert.throws(() => gather(root, { files: ["no.js"] }), { code: "input not found: no.js" });
+  assert.throws(() => gather(root, { files: ["../x.js"] }), /file outside project|input not found/);
+  assert.throws(() => gather(root, { staged: true, all: true }), { code: "choose one of --staged, --files, --all" });
+  put(root, { "s.py": pw });
+  assert.throws(() => gather(root, {}), (e) => e.code === "nothing to review" && e.secrets.length === 1 && !JSON.stringify(e).includes(PASS));
+  fs.rmSync(path.join(root, "s.py"));
+  for (const n of [1, 2, 3, 4]) put(root, { [`f${n}.txt`]: "0123456789abcdef\n".repeat(17000) });
+  assert.throws(() => gather(root, {}), (e) => e.code === "too-large" && e.biggest.length === 4 && e.biggest[0].bytes === 289000);
+});
+
+test("gather: a file outside the project is refused", () => {
+  const root = repo({ "a.js": "1\n" }), other = mkTmp("gemini-other-");
+  put(other, { "o.js": "1\n" });
+  assert.throws(() => gather(root, { files: [path.join(other, "o.js")] }), /file outside project/);
+});
+
+test("gather: does not write into the project", () => {
+  const root = repo({ "a.js": "1\n" });
+  put(root, { "a.js": "2\n" });
+  const index = () => fs.statSync(path.join(root, ".git", "index")).mtimeMs;
+  const before = index();
+  gather(root, {});
+  assert.equal(index(), before);
 });
