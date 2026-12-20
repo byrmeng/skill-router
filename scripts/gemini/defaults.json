@@ -6,7 +6,7 @@
     "deep": { "model": "gemini-4-carbon-high", "mode": "plan", "allowTools": ["search_web"], "commands": false },
     "code": { "model": "gemini-4-neon-high", "mode": "plan", "allowTools": [], "commands": false },
     "image": { "model": "gemini-4-hydrogen-medium", "mode": "default", "allowTools": ["generate_image", "invoke_subagent", "send_message"], "subagentTypes": ["image-generator"], "commands": false },
-    "scene": { "model": "gemini-4-neon-high", "mode": "default", "allowTools": ["generate_image", "invoke_subagent", "send_message"], "subagentTypes": ["image-generator"], "commands": false, "timeout": 540 },
+    "scene": { "model": "gemini-4-neon-high", "mode": "default", "allowTools": ["generate_image", "invoke_subagent", "send_message"], "subagentTypes": ["image-generator"], "commands": false, "timeout": 1200 },
     "document": { "model": "gemini-4-neon-medium", "mode": "default", "allowTools": ["run_command", "command_status"], "commands": true }
   },
   "capabilities": [

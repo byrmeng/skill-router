@@ -139,7 +139,7 @@ test("scene runs outside plan mode with its own model and timeout", () => {
   assert.equal(json.ok, true);
   assert.ok(!calls[0].args.includes("--mode"));
   assert.equal(value(calls[0].args, "--model"), "gemini-4-neon-high");
-  assert.equal(value(calls[0].args, "--print-timeout"), "540s");
+  assert.equal(value(calls[0].args, "--print-timeout"), "1200s");
   const short = cliIn(home, ["run", "--class", "scene", "--prompt", "x", "--timeout", "60"]);
   assert.equal(value(short.calls[1].args, "--print-timeout"), "60s");
 });

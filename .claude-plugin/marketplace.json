@@ -9,7 +9,7 @@
       "name": "skill-router",
       "source": "./",
       "description": "Categorize every installed Claude Code skill and load only the ones each project needs.",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "category": "productivity"
     }
   ]

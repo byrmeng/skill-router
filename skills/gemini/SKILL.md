@@ -13,7 +13,7 @@ description: Hands jobs to the user's Gemini through the agy CLI - web research,
 
 1. **A job fits Gemini** (see the class table). Run `G caps`: it returns `capabilities` and `always` (the classes the user said never to ask about). Offer only entries with status `verified` or `claimed`. Never offer `failed` ones unless the user asks.
 2. **Ask first**, in one line: the class, the model (from the class table below, or your `--model`) and every file that will be copied in and so sent to Google. Skip the question only if the class is in `always` from `G caps` (see below) and never for `document`. For `document`, say Gemini will run a script on this machine, and ask every time.
-3. **Run**: `G run --class <c> --prompt "<text>" [--files a,b] [--dest <dir>]`. Long text: write it to a file and pass `--prompt @file`. Image results arrive in `--dest` (copied from agy's artifact folder). Give the Bash tool a timeout of at least 300000 ms, or (`--timeout` + 90) s when you pass `--timeout`; run long jobs in the background. `--keep` leaves the job folder (it holds copies of the user's files): delete it when done.
+3. **Run**: `G run --class <c> --prompt "<text>" [--files a,b] [--dest <dir>]`. Long text: write it to a file and pass `--prompt @file`. Image results arrive in `--dest` (copied from agy's artifact folder). Give the Bash tool a timeout of at least 300000 ms, or (`--timeout` + 90) s when you pass `--timeout`; run long jobs in the background. `scene` needs more, see Scene work. `--keep` leaves the job folder (it holds copies of the user's files): delete it when done.
 4. **Read the result fields**:
    - `error: "agy-missing"` -> offer to install (see Install).
    - `error: "not-logged-in"` -> tell the user to run `! agy login`.
@@ -63,7 +63,7 @@ For a video, Gemini writes the scene images and the montage code (Remotion or wh
 8. **Stop** when no real problem is left or after 3 rounds. Show the user the video, what changed and what is doubtful. Their remarks start a new round.
 9. `G end <session>` when the user accepts the work: the job folder holds copies of their files. `G sessions` lists open ones.
 
-A round may take up to 10 minutes: run it in the background. After `truncated` or `quota`, continue the same session (later, for quota) instead of starting again.
+A round often takes 6 to 11 minutes and is stopped after 20 (`--timeout` changes that): run it in the background and give the Bash tool a timeout of 1300000 ms, so that it does not stop the round first. After `truncated` or `quota`, continue the same session (later, for quota) instead of starting again.
 
 ## Always
 

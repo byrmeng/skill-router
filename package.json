@@ -1,6 +1,6 @@
 {
   "name": "skill-router",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "type": "module",
   "description": "Categorize every installed Claude Code skill and load only the ones each project needs.",
