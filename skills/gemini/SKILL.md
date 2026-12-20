@@ -1,6 +1,6 @@
 ---
 name: gemini
-description: Hands jobs to the user's Gemini through the agy CLI - web research, reading PDFs/images/audio/video, image generation, documents, a second opinion on code. Use only when agy is set up. Always ask the user first.
+description: Hands jobs to the user's Gemini through the agy CLI - web research, reading PDFs/images/audio/video, images, multi-round video scene work (images + montage code), documents, a second opinion on code. Use only when agy is set up. Always ask the user first.
 ---
 
 # Gemini sub-agent (agy)
@@ -19,7 +19,10 @@ description: Hands jobs to the user's Gemini through the agy CLI - web research,
    - `error: "not-logged-in"` -> tell the user to run `! agy login`.
    - `error: "quota"` -> do the job yourself and say so.
    - `error: "guard-not-running"` -> containment did not engage, so agy was stopped and nothing was collected. Tell the user plainly; `jobDir` still holds a folder with copies of their files: offer to delete it. Do not retry. Containment depends on agy's hook format and agy updates itself, so this can appear after an agy update: report it, don't work around it.
-   - `unknown class: …`, `input not found: …`, `input is not a file: …`, `prompt file not found: …` -> fix the call (class name, `--files` or `--prompt @file` path) and retry; nothing was sent.
+   - `secret file refused: …` -> `.env*` and key files never go to Google. Do not rename or copy the file to get around it.
+   - `session-stale` -> agy, Node or this plugin changed since round 1, so the guard can no longer be trusted for this session. Nothing was sent. Offer to `end` it and start a new one with the current files.
+   - `session not found` -> ended, or the temp folder was cleaned. Start a new session.
+   - `unknown class: …`, `input not found: …`, `file outside --base: …`, `input is not a file: …`, `prompt file not found: …` -> fix the call (class name, `--files` or `--prompt @file` path) and retry; nothing was sent.
    - `quotaLow` -> mention that Gemini quota is low.
    - `truncated: true` with `suggestedRetry` -> retry once with `--model <suggestedRetry.model>`. Never re-run a `document` job without asking again.
    - `guardDenials` / `deniedActions` -> tell the user what Gemini tried and was blocked from doing.
@@ -38,13 +41,30 @@ Pick the cheapest class that fits. The helper maps class to model and mode; pass
 | `image` | generate or edit an image | hydrogen-medium |
 | `code` | second opinion, review, draft a function (drafts go to `out/`) | neon-high |
 | `deep` | hard reasoning, architecture, security review | carbon-high |
+| `scene` | several rounds of scene images and montage code for a video (see Scene work) | neon-high |
 | `document` | produce docx/xlsx/pptx/pdf by script | neon-medium |
 
-Only `document` can run commands (`run_command`, `command_status`). The other classes may read the approved files, write to `out/`, and use only these tools: `research` `search_web`, `read_url_content`; `read`, `quick`, `deep` `search_web`; `code` none; `image` `generate_image`, the `image-generator` subagent, `send_message`. Any file a tool names must be inside the job folder.
+Only `document` can run commands (`run_command`, `command_status`). The other classes may read the approved files, write to `out/`, and use only these tools: `research` `search_web`, `read_url_content`; `read`, `quick`, `deep` `search_web`; `code` none; `image`, `scene` `generate_image`, the `image-generator` subagent, `send_message`. Any file a tool names must be inside the job folder.
+
+## Scene work (several rounds)
+
+For a video, Gemini writes the scene images and the montage code (Remotion or whatever the project uses); you check, run and render; Gemini watches the render and corrects. Gemini remembers the earlier rounds.
+
+1. **Ask once per work**, not per round: which files go to Google, what for, at most 3 rounds. Previews rendered from this work are covered. Any other new file needs a new question.
+2. **Round 1**: `G run --class scene --session --base <project> --files a,b --dest <folder outside the sources> --prompt @brief.md`. Send the code and style notes the scene needs, plus real product pictures as references. Keep the returned `session`.
+3. **Read all the code before running it.** Rendering executes Gemini's code on this machine and the guard does not cover that. Do not run code that uses a shell, the file system or the network, adds dependencies or has install scripts: ask Gemini for a version without it.
+4. **Apply**: results are in `roundDir`, never in the project. Copy them in yourself; if the project is not in git, first copy any file you change. Copy each `images[].file` under its `name`, which the code refers to. Never touch finished outputs the user did not mention.
+5. **Check the images** against the real product. Gemini's pictures have had wrong dates and pin names; use real photos or renders for close-ups.
+6. **Type-check, render, look at it yourself**, then make a small preview: `ffmpeg -i full.mp4 -vf scale=540:-2 -crf 30 preview.mp4`. 16 MB has worked.
+7. **Next round**: `G run --continue <session> --files preview.mp4 --prompt "<what to watch for, what to fix>"`. Files sent again replace the old copy; use the same `--base` for code files. Send the project's current version of any file you changed.
+8. **Stop** when no real problem is left or after 3 rounds. Show the user the video, what changed and what is doubtful. Their remarks start a new round.
+9. `G end <session>` when the user accepts the work: the job folder holds copies of their files. `G sessions` lists open ones.
+
+A round may take up to 10 minutes: run it in the background. After `truncated` or `quota`, continue the same session (later, for quota) instead of starting again.
 
 ## Always
 
-If the user says "always give X to Gemini": `G always --class <c>` (X = the class). Undo: `G always --class <c> --off`. Not available for `document`.
+If the user says "always give X to Gemini": `G always --class <c>` (X = the class). Undo: `G always --class <c> --off`. Not available for `document` and `scene`.
 
 ## Install
 

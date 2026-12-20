@@ -90,6 +90,8 @@ If you also pay for Gemini, Claude can hand it suitable jobs through Google's An
 - Claude always asks first, naming the files that will be sent to Google. Say "always give research to Gemini" to skip the question for one kind of job (never for documents).
 - Claude picks the Gemini model from the kind of job, checks the answer, and presents it as Gemini's result.
 - What Gemini can do is a list that grows: new kinds of jobs, and failures, are recorded in `~/.claude/skill-router/gemini.json`.
+- Video scenes in several rounds: Gemini writes the scene images and the montage code, Claude checks the code, runs it and renders, Gemini watches the preview and corrects. You talk only to Claude. Rendering runs Gemini's code on your machine outside the guard, so Claude reads it first.
+- `.env*` and key files are never sent.
 - Containment: every job runs in a fresh temporary folder that holds only the files you approved, with a guard hook that denies reads and writes outside it and any tool the job does not need. Only `document` jobs may run commands (Gemini writes and runs a script on your machine); Claude says so and asks each time. The guard is a best-effort layer, not a sandbox.
 
 `node scripts/gemini.mjs <command>` (JSON output):
@@ -97,7 +99,9 @@ If you also pay for Gemini, Claude can hand it suitable jobs through Google's An
 | Command | Purpose |
 |---|---|
 | `status` | agy installed? logged in? quota left |
-| `run --class <c> --prompt <text\|@file> [--files a,b] [--model m] [--timeout s] [--dest dir] [--keep]` | Hand a job to Gemini. Classes: `research` `read` `quick` `deep` `code` `image` `document` |
+| `run --class <c> --prompt <text\|@file> [--files a,b] [--base dir] [--model m] [--timeout s] [--dest dir] [--keep]` | Hand a job to Gemini. Classes: `research` `read` `quick` `deep` `code` `image` `scene` `document` |
+| `run --continue <session> --prompt <text\|@file> [--files a,b]` | Next round of a `scene` job, in the same Gemini conversation |
+| `sessions`, `end <session>` | List open scene sessions; delete one |
 | `caps` | What Gemini is known to do (defaults plus learned) |
 | `learn --class <c> --job "<text>" --result ok\|fail [--note t]` | Record a capability or a failure |
 | `always --class <c> [--off]` | Stop asking before delegating this class |

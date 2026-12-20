@@ -90,6 +90,8 @@ Gemini'ye de abonesiysen Claude, uygun işleri Google'ın Antigravity CLI'ı (`a
 - Claude her zaman önce sorar ve Google'a gidecek dosyaları söyler. Bir iş türü için soruyu kapatmak için "araştırmayı hep Gemini'ye ver" de (belge işlerinde asla kapanmaz).
 - Claude Gemini modelini işin türüne göre seçer, cevabı kontrol eder ve "Gemini'nin sonucu" olarak sunar.
 - Gemini'nin neler yapabildiği büyüyen bir listedir: yeni iş türleri ve başarısızlıklar `~/.claude/skill-router/gemini.json` içine yazılır.
+- Çok turlu video sahneleri: Gemini sahne görsellerini ve kurgu kodunu yazar; Claude kodu kontrol edip çalıştırır ve render alır; Gemini önizlemeyi izleyip düzeltir. Sen yalnızca Claude ile konuşursun. Render, Gemini'nin kodunu makinende ve korumanın dışında çalıştırır; bu yüzden Claude önce kodu okur.
+- `.env*` ve anahtar dosyaları asla gönderilmez.
 - Sınırlama: her iş, yalnızca onayladığın dosyaları içeren geçici bir klasörde çalışır; bir koruma kancası klasör dışına okuma/yazmayı ve işin gerektirmediği araçları engeller. Komut çalıştırabilen tek sınıf `document`'tır (Gemini makinende bir betik yazıp çalıştırır); Claude bunu söyler ve her seferinde sorar. Koruma en iyi çabayla çalışan bir katmandır, sanal ortam (sandbox) değildir.
 
 `node scripts/gemini.mjs <komut>` (JSON çıktı):
@@ -97,7 +99,9 @@ Gemini'ye de abonesiysen Claude, uygun işleri Google'ın Antigravity CLI'ı (`a
 | Komut | Amaç |
 |---|---|
 | `status` | agy kurulu mu? giriş yapılmış mı? kalan kota |
-| `run --class <c> --prompt <metin\|@dosya> [--files a,b] [--model m] [--timeout s] [--dest dizin] [--keep]` | Gemini'ye iş ver. Sınıflar: `research` `read` `quick` `deep` `code` `image` `document` |
+| `run --class <c> --prompt <metin\|@dosya> [--files a,b] [--base dizin] [--model m] [--timeout s] [--dest dizin] [--keep]` | Gemini'ye iş ver. Sınıflar: `research` `read` `quick` `deep` `code` `image` `scene` `document` |
+| `run --continue <oturum> --prompt <metin\|@dosya> [--files a,b]` | `scene` işinin sonraki turu, aynı Gemini konuşmasında |
+| `sessions`, `end <oturum>` | Açık sahne oturumlarını listele; birini sil |
 | `caps` | Gemini'nin bilinen yetenekleri (varsayılanlar + öğrenilenler) |
 | `learn --class <c> --job "<metin>" --result ok\|fail [--note t]` | Bir yeteneği ya da başarısızlığı kaydet |
 | `always --class <c> [--off]` | Bu sınıfta devretmeden önce sormayı bırak |

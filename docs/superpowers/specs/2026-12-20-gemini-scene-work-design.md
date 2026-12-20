@@ -71,7 +71,8 @@ files unseen; approved videos change without being asked for.
 
 Round 1 proves the guard as today. A later round runs only if `hooks.json`, the wrapper and the policy are unchanged
 and the agy binary has the same size and mtime as in round 1. Otherwise: `error: "session-stale"`; nothing is sent and
-Claude offers to start a new session. Accepted risk: an agy change that does not touch the binary is not noticed.
+Claude offers to start a new session. After a later round, if it produced files or images but the guard logged nothing, the result is `guard-not-running`:
+nothing is collected and the session cannot be continued. Accepted risk: an agy change that does not touch the binary is not noticed.
 
 ## Claude's duties (SKILL.md)
 
