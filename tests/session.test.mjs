@@ -254,7 +254,7 @@ test("sessions and end", () => {
   assert.deepEqual(cliIn(home, ["sessions"]).json.sessions.map((s) => s.id), [id]);
   assert.deepEqual(cliIn(home, ["end", id]).json, { ok: true });
   assert.deepEqual(jobFolders(home), []);
-  assert.deepEqual(cliIn(home, ["sessions"]).json, { sessions: [] });
+  assert.deepEqual(cliIn(home, ["sessions"]).json, { sessions: [], reviews: [] });
   for (const r of [cliIn(home, ["end", id]), next(home, id), cliIn(home, ["end"])]) {
     assert.equal(r.status, 0);
     assert.deepEqual(r.json, { ok: false, error: "session not found" });

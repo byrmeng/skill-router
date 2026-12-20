@@ -3,8 +3,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { isSecretName } from "./job.mjs";
+import { isSecretName, makeJob, removeJob } from "./job.mjs";
 import { findSecrets } from "./secrets.mjs";
+import { saveReview } from "./session.mjs";
 
 const MAX_TOTAL = 1024 * 1024;
 const MAX_FILE = 300 * 1024;
@@ -149,4 +150,23 @@ export function gather(dir, { staged = false, files = [], all = false, context =
   const bytes = Buffer.byteLength(diff) + sizes.reduce((n, s) => n + s.bytes, 0);
   if (bytes > MAX_TOTAL) throw new ReviewError("too-large", { bytes, biggest: sizes.sort((a, b) => b.bytes - a.bytes).slice(0, 5), ...left });
   return { root, diff, files: taken, context: extra, ...left, bytes };
+}
+
+// Put the gathered files into a guarded job folder, so exactly what the user approves is sent later. Returns the record.
+export function prepareReview(cfg, gathered, { security = false } = {}) {
+  const job = makeJob("review", cfg, []);
+  try {
+    for (const [folder, entries] of [["files", gathered.files], ["context", gathered.context]]) {
+      for (const { file, content } of entries) {
+        const target = path.join(job.inDir, folder, file);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, content);
+      }
+    }
+    if (gathered.diff) fs.writeFileSync(path.join(job.inDir, "changes.diff"), gathered.diff);
+    const names = (list) => list.map((e) => e.file);
+    const review = { id: path.basename(job.root), security, files: names(gathered.files), context: names(gathered.context), createdAt: new Date().toISOString() };
+    saveReview(job.root, review);
+    return review;
+  } catch (e) { removeJob(job); throw e; }
 }

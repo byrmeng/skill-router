@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 import { findAgy, runAgy, startAgy, parseResult, parseUsage } from "./gemini/agy.mjs";
 import { loadState, saveState, classConfig, capabilities, learn, nextModel } from "./gemini/store.mjs";
 import { assertNotSecret, makeJob, stageFiles, buildPrompt, collectOutputs, collectArtifactImages, collectRound, listArtifactImages, isTruncated, removeJob } from "./gemini/job.mjs";
-import { changedOutputs, endSession, fingerprint, hashOutputs, listSessions, loadSession, saveSession } from "./gemini/session.mjs";
+import { gather, prepareReview, ReviewError } from "./gemini/review.mjs";
+import { changedOutputs, endSession, fingerprint, hashOutputs, listReviews, listSessions, loadSession, saveSession } from "./gemini/session.mjs";
 
 const QUOTA_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_TIMEOUT_S = 180;
@@ -28,8 +29,12 @@ const USAGE = `gemini <command>
       --session                class scene only: keep the job so later rounds can continue it
   run --continue <session> --prompt <text|@file> [--files a,b] [--base dir] [--timeout s] [--dest dir]
                                next round of a scene job, in the same Gemini conversation
-  sessions                     open scene sessions
-  end <session>                delete a session's job folder
+  review prepare [dir] [--staged | --files a,b | --all] [--context a,b] [--security] [--allow a,b]
+                               gather and scan what a review would send (default: everything uncommitted); sends nothing
+  review send <id> [--prompt <text|@file>] [--timeout s]
+                               send that prepared copy and return the findings
+  sessions                     open scene sessions and prepared reviews
+  end <id>                     delete the job folder of a session or a prepared review
   caps                         what Gemini is known to do (defaults plus learned)
   learn --class <c> --job "<text>" --result ok|fail [--note t]
   always --class <c> [--off]   stop asking before delegating this class
@@ -104,6 +109,7 @@ async function run(args) {
   const previous = resuming ? loadSession(arg("continue", args)) : null;
   if (resuming && !previous) return out({ ok: false, error: "session not found" });
   const cls = previous ? previous.session.class : arg("class", args);
+  if (cls === "review") return out({ ok: false, error: "use review prepare" });
   const scene = cls === "scene";
   if (args.includes("--session") && !scene) return out({ ok: false, error: "--session is only for class scene" });
   let cfg;
@@ -221,13 +227,36 @@ async function run(args) {
   }
 }
 
+function reviewPrepare(args) {
+  const options = { staged: args.includes("--staged"), all: args.includes("--all"), security: args.includes("--security") };
+  for (const name of ["files", "context", "allow"]) {
+    options[name] = list(arg(name, args));
+    if (args.includes(`--${name}`) && (!options[name].length || options[name][0].startsWith("--"))) return out({ ok: false, error: `--${name} needs a value` });
+  }
+  const cfg = classConfig("review", loadState());
+  try {
+    const gathered = gather(args[0] && !args[0].startsWith("--") ? args[0] : process.cwd(), options);
+    const { id, security, files, context } = prepareReview(cfg, gathered, options);
+    return out({ ok: true, id, security, model: security ? cfg.securityModel : cfg.model, files, context, skipped: gathered.skipped, secrets: gathered.secrets, bytes: gathered.bytes });
+  } catch (e) {
+    if (!(e instanceof ReviewError)) throw e;
+    const { code, ...extra } = e;
+    return out({ ok: false, error: code, ...extra });
+  }
+}
+
 export async function main(argv) {
   const [cmd, ...args] = argv;
   switch (cmd) {
     case "status": return status();
     case "run": return run(args);
+    case "review": {
+      if (args[0] === "prepare") return reviewPrepare(args.slice(1));
+      process.stderr.write(`gemini review: prepare or send\n${USAGE}\n`);
+      process.exit(1);
+    }
     case "caps": { const state = loadState(); return out({ capabilities: capabilities(state), always: state.always || [] }); }
-    case "sessions": return out({ sessions: listSessions() });
+    case "sessions": return out({ sessions: listSessions(), reviews: listReviews() });
     case "end": return out(endSession(args[0]) ? { ok: true } : { ok: false, error: "session not found" });
     case "learn": {
       const cls = arg("class", args), job = arg("job", args), result = arg("result", args);
@@ -243,7 +272,7 @@ export async function main(argv) {
     case "always": {
       const cls = arg("class", args);
       if (!cls) { process.stderr.write("gemini always: --class is required\n"); process.exit(1); }
-      if (cls === "document" || cls === "scene") return out({ ok: false, error: `${cls} jobs always ask` });
+      if (["document", "scene", "review"].includes(cls)) return out({ ok: false, error: `${cls} jobs always ask` });
       const state = loadState();
       const set = new Set(state.always || []);
       if (args.includes("--off")) set.delete(cls); else set.add(cls);

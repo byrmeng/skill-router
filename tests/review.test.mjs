@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { gather } from "../scripts/gemini/review.mjs";
 import { findSecrets } from "../scripts/gemini/secrets.mjs";
 
@@ -197,4 +198,68 @@ test("gather: does not write into the project", () => {
   const before = index();
   gather(root, {});
   assert.equal(index(), before);
+});
+
+// ---------- CLI ----------
+const here = path.dirname(fileURLToPath(import.meta.url));
+const CLI = path.join(here, "..", "scripts", "gemini.mjs");
+// A home per test: state, temp folder and fake agy log; the project is separate.
+function bench(files = { "a.js": "one\n", "b.js": "b\n" }, changed = { "a.js": "one\n  const bad = 1;\nthree\n" }) {
+  const home = mkTmp("gemini-review-home-"), project = repo(files), tmp = path.join(home, "tmp"), log = path.join(home, "agy.log");
+  fs.mkdirSync(tmp);
+  put(project, changed);
+  const cli = (args, env = {}) => {
+    const r = spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", cwd: project, env: { ...process.env, SKILL_ROUTER_HOME: home, SKILL_ROUTER_AGY: path.join(here, "fixtures", "fake-agy.mjs"),
+      FAKE_AGY_LOG: log, FAKE_AGY_HOOKS: "1", TMP: tmp, TEMP: tmp, TMPDIR: tmp, USERPROFILE: home, HOME: home, ...env } });
+    try { return JSON.parse(r.stdout); } catch { return { stdout: r.stdout, stderr: r.stderr, status: r.status }; }
+  };
+  const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []).filter((c) => c.args[0] === "-p");
+  const jobs = () => { try { return fs.readdirSync(path.join(tmp, "skill-router-gemini")); } catch { return []; } };
+  return { home, project, cli, calls, jobs, log, jobDir: (id) => path.join(tmp, "skill-router-gemini", id) };
+}
+const value = (args, name) => args[args.indexOf(name) + 1];
+
+test("cli prepare copies and reports without starting agy", () => {
+  const b = bench(undefined, { "a.js": "two\n", "s.py": pw, "ctx.ts": "t\n" });
+  const r = b.cli(["review", "prepare", "--context", "b.js"]);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(r.files.sort(), ["a.js", "ctx.ts"]);
+  assert.deepEqual(r.context, ["b.js"]);
+  assert.deepEqual(r.secrets, [{ file: "s.py", line: 1, kind: "password" }]);
+  assert.equal(r.security, false);
+  assert.equal(r.model, "gemini-4-neon-high");
+  assert.ok(r.bytes > 0);
+  const inDir = path.join(b.jobDir(r.id), "in");
+  assert.equal(fs.readFileSync(path.join(inDir, "files", "a.js"), "utf8"), "two\n");
+  assert.equal(fs.readFileSync(path.join(inDir, "context", "b.js"), "utf8"), "b\n");
+  assert.match(fs.readFileSync(path.join(inDir, "changes.diff"), "utf8"), /\+two/);
+  assert.ok(!fs.existsSync(b.log), "agy was not started");
+});
+
+test("cli prepare reports errors and leaves no folder", () => {
+  const b = bench({ "a.js": "1\n" }, {});
+  assert.deepEqual(b.cli(["review", "prepare"]), { ok: false, error: "nothing to review", skipped: [], secrets: [] });
+  assert.equal(b.cli(["review", "prepare", "--files", "no.js"]).error, "input not found: no.js");
+  assert.equal(b.cli(["review", "prepare", "--files"]).error, "--files needs a value");
+  assert.deepEqual(b.jobs(), []);
+});
+
+test("cli sessions lists prepared reviews and end deletes them", () => {
+  const b = bench();
+  const { id } = b.cli(["review", "prepare", "--security"]);
+  const s = b.cli(["sessions"]);
+  assert.deepEqual(s.sessions, []);
+  assert.equal(s.reviews[0].id, id);
+  assert.equal(s.reviews[0].files, 1);
+  assert.equal(typeof s.reviews[0].ageHours, "number");
+  assert.deepEqual(b.cli(["end", id]), { ok: true });
+  assert.deepEqual(b.jobs(), []);
+  assert.equal(b.cli(["end", id]).ok, false);
+});
+
+test("cli review class: never always, never through run", () => {
+  const b = bench();
+  assert.equal(b.cli(["always", "--class", "review"]).error, "review jobs always ask");
+  assert.equal(b.cli(["run", "--class", "review", "--prompt", "x"]).error, "use review prepare");
+  assert.deepEqual(b.calls(), []);
 });

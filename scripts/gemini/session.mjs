@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import { jobsDir } from "./job.mjs";
 
 const RECORD = "session.json";
+const REVIEW = "review.json"; // a prepared review that was not sent yet
 const ID = /^\d{8}-\d{6}-[0-9a-f]{6}$/;
 const sha = (data) => crypto.createHash("sha256").update(data).digest("hex");
 
@@ -13,26 +14,43 @@ export function saveSession(root, session) {
   fs.writeFileSync(path.join(root, RECORD), JSON.stringify(session, null, 2) + "\n");
 }
 
+export function saveReview(root, review) {
+  fs.writeFileSync(path.join(root, REVIEW), JSON.stringify(review, null, 2) + "\n");
+}
+
 // Null for a bad id (so an id can never point outside the jobs folder), a missing folder or a broken record.
-export function loadSession(id) {
+function load(id, file) {
   if (!ID.test(String(id))) return null;
   const root = path.join(jobsDir(), id);
   try {
-    const session = JSON.parse(fs.readFileSync(path.join(root, RECORD), "utf8"));
-    return { session, job: { root, inDir: path.join(root, "in"), outDir: path.join(root, "out"), staged: [] } };
+    const record = JSON.parse(fs.readFileSync(path.join(root, file), "utf8"));
+    return { record, job: { root, inDir: path.join(root, "in"), outDir: path.join(root, "out"), staged: [] } };
   } catch { return null; }
+}
+export function loadSession(id) {
+  const found = load(id, RECORD);
+  return found && { session: found.record, job: found.job };
+}
+export function loadReview(id) {
+  const found = load(id, REVIEW);
+  return found && { review: found.record, job: found.job };
+}
+
+const jobIds = () => { try { return fs.readdirSync(jobsDir()); } catch { return []; } }; // no jobs yet
+const ageHours = (date) => Math.round((Date.now() - Date.parse(date)) / 360000) / 10;
+
+export function listReviews() {
+  return jobIds().map((id) => loadReview(id)?.review).filter(Boolean).map((r) => ({ id: r.id, files: r.files.length, ageHours: ageHours(r.createdAt) }));
 }
 
 export function listSessions() {
-  let names = [];
-  try { names = fs.readdirSync(jobsDir()); } catch { /* no jobs yet */ }
-  return names.map((id) => loadSession(id)?.session).filter(Boolean)
+  return jobIds().map((id) => loadSession(id)?.session).filter(Boolean)
     .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
-    .map((s) => ({ id: s.id, class: s.class, round: s.round, dest: s.dest, ageHours: Math.round((Date.now() - Date.parse(s.updatedAt)) / 360000) / 10 }));
+    .map((s) => ({ id: s.id, class: s.class, round: s.round, dest: s.dest, ageHours: ageHours(s.updatedAt) }));
 }
 
 export function endSession(id) {
-  const found = loadSession(id);
+  const found = loadSession(id) || loadReview(id);
   if (!found) return false;
   fs.rmSync(found.job.root, { recursive: true, force: true });
   return true;
