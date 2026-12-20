@@ -60,6 +60,7 @@ export function stageFiles(inDir, files, { base, known = {} } = {}) {
     const target = base ? path.join(inDir, relativeName(f, base)) : known[f] ? path.join(inDir, known[f]) : freeName(inDir, path.basename(f));
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(f, target);
+    fs.chmodSync(target, 0o644); // a read-only source gives a read-only copy, which a later round could not replace
     return target;
   });
 }

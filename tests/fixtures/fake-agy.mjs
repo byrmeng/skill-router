@@ -47,7 +47,7 @@ if (process.env.FAKE_AGY_BREAK_DEST) {
 
 const mode = process.env.FAKE_AGY_MODE || "ok";
 const ok = (extra = {}) => {
-  console.log(JSON.stringify({ status: "SUCCESS", response: process.env.FAKE_AGY_RESPONSE || "done", usage: {}, conversation_id: process.env.FAKE_AGY_CONVERSATION || "conv-1", ...extra }));
+  console.log(JSON.stringify({ status: "SUCCESS", response: process.env.FAKE_AGY_RESPONSE || "done", usage: {}, ...(process.env.FAKE_AGY_NO_ID === "1" ? {} : { conversation_id: process.env.FAKE_AGY_CONVERSATION || "conv-1" }), ...extra }));
   process.exit(0);
 };
 
@@ -74,8 +74,9 @@ if (mode === "scene") {
   fs.writeFileSync(scene, process.env.FAKE_AGY_CONTENT || "one");
   if (process.env.FAKE_AGY_ARTIFACT_DIR) {
     fs.mkdirSync(process.env.FAKE_AGY_ARTIFACT_DIR, { recursive: true });
-    fs.writeFileSync(path.join(process.env.FAKE_AGY_ARTIFACT_DIR, "hero_1797755264467.jpg"), "jpg");
+    fs.writeFileSync(path.join(process.env.FAKE_AGY_ARTIFACT_DIR, process.env.FAKE_AGY_IMAGE || "hero_1797755264467.jpg"), "jpg");
   }
+  if (process.env.FAKE_AGY_HANG === "1") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000); // work done, answer never comes
 }
 if (mode === "write") {
   const out = path.join(process.cwd(), "out");

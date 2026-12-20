@@ -168,6 +168,12 @@ async function runJob(args, prepared = null) {
     const stamped = (f) => `${f}:${fs.statSync(f).mtimeMs}`;
     const imagesBefore = new Set(previous ? listArtifactImages(previous.session.artifactDirs, 0).map(stamped) : []);
     const startedAt = Date.now() - 1000;
+    // A round that gets killed records nothing: remember its start now, so the next one collects its images.
+    // imagesSince: start of the oldest round whose images were not collected; imagesKnown: those that were there before it. Both null when all are.
+    const pending = previous?.session.imagesSince;
+    const imagesSince = pending || startedAt;
+    const imagesKnown = pending ? previous.session.imagesKnown || [] : [...imagesBefore];
+    if (previous) saveSession(job.root, { ...previous.session, imagesSince, imagesKnown });
     const agy = startAgy(agyPath, ["-p", prompt, "--output-format", "json", "--print-timeout", `${t}s`, "--model", model,
       ...(cfg.mode === "plan" ? ["--mode", "plan"] : []), ...(previous ? ["--conversation", previous.session.conversationId] : [])], { cwd: job.root, timeoutMs: (t + 30) * 1000 });
     const waitMs = Number(process.env.SKILL_ROUTER_GUARD_WAIT_MS) > 0 ? Number(process.env.SKILL_ROUTER_GUARD_WAIT_MS) : 20000;
@@ -197,22 +203,19 @@ async function runJob(args, prepared = null) {
       const now = new Date().toISOString();
       const staged = { ...previous?.session.staged };
       job.staged.forEach((p, i) => { staged[inputs[i]] = path.relative(job.inDir, p).split(path.sep).join("/"); });
-      // imagesSince: start of the oldest round whose results could not be collected; null when all are.
-      const pending = previous?.session.imagesSince;
-      const imagesSince = pending || startedAt;
       if (previous || (args.includes("--session") && conversationId)) {
-        session = { id: path.basename(job.root), conversationId, class: cls, model, round: round - 1, dest, artifactDirs, staged, imagesSince,
+        session = { id: path.basename(job.root), conversationId, class: cls, model, round: round - 1, dest, artifactDirs, staged, imagesSince, imagesKnown,
           outHashes: previous?.session.outHashes || {}, fingerprint: proof, createdAt: previous?.session.createdAt || now, updatedAt: now };
         saveSession(job.root, session); // before collecting, so a failure there loses nothing
         keepJob = true;
       }
       try {
-        collected = collectRound(job, changes.changed, pending ? listArtifactImages(artifactDirs, pending) : newImages, dest, round);
+        collected = collectRound(job, changes.changed, pending ? listArtifactImages(artifactDirs, pending).filter((f) => !imagesKnown.includes(stamped(f))) : newImages, dest, round);
       } catch (e) {
         keepJob = true;
         return { ok: false, error: `collect-failed: ${e.message}`, response: parsed.response, guardDenials, jobDir: job.root, ...(session ? { session: session.id } : {}) };
       }
-      if (session) saveSession(job.root, { ...session, round, outHashes: changes.hashes, imagesSince: null });
+      if (session) saveSession(job.root, { ...session, round, outHashes: changes.hashes, imagesSince: null, imagesKnown: null });
     }
     const files = scene ? collected.files : prepared ? [] : collectOutputs(job, dest);
     if (cls === "image") files.push(...collectArtifactImages(guard.artifactDirs, dest, startedAt));
@@ -221,6 +224,7 @@ async function runJob(args, prepared = null) {
       response: parsed.response, files, guardDenials, deniedActions: parsed.deniedActions, truncated };
     if (parsed.error) result.error = parsed.error;
     if (scene) Object.assign(result, { round, roundDir: collected.roundDir, images: collected.images }, session ? { session: session.id } : {});
+    if (args.includes("--session") && !session) result.sessionError = "agy returned no conversation id";
     if (truncated || r.timedOut) {
       const next = !cfg.commands && !scene && !prepared ? nextModel(model) : null;
       if (next) result.suggestedRetry = { model: next };

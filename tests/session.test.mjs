@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { jobsDir, makeJob } from "../scripts/gemini/job.mjs";
 import { changedOutputs, endSession, fingerprint, hashOutputs, listSessions, loadSession, saveSession } from "../scripts/gemini/session.mjs";
@@ -344,4 +344,45 @@ test("later rounds keep same-named inputs apart", () => {
   next(home, one.json.session, {}, ["--files", c]);
   const read = (n) => fs.readFileSync(path.join(two.calls[0].cwd, "in", n), "utf8");
   assert.deepEqual([read("index.ts"), read("index-1.ts"), read("index-2.ts")], ["a", "b2", "c2"]);
+});
+
+test("a read-only input can be sent again", () => {
+  const home = newHome(), file = path.join(home, "ref.txt");
+  const withFile = ["--base", home, "--files", file];
+  fs.writeFileSync(file, "v1");
+  fs.chmodSync(file, 0o444);
+  const { json } = start(home, {}, withFile);
+  assert.equal(json.ok, true);
+  const again = next(home, json.session, {}, withFile);
+  fs.chmodSync(file, 0o666);
+  assert.equal(again.json?.ok, true, again.stdout);
+});
+
+test("no conversation id: the result says why there is no session", () => {
+  const home = newHome();
+  const { json } = start(home, { FAKE_AGY_NO_ID: "1" });
+  assert.equal(json.ok, true);
+  assert.ok(!("session" in json));
+  assert.equal(json.sessionError, "agy returned no conversation id");
+  assert.ok(!("sessionError" in start(newHome()).json));
+});
+
+test("images of a killed round are collected in the next one", async () => {
+  const home = newHome(), dir = artifacts(home), tmp = path.join(home, "tmp"), log = path.join(home, "agy.log");
+  const env = { FAKE_AGY_ARTIFACT_DIR: dir };
+  const { json } = start(home, env);
+  const cli = spawn(process.execPath, [CLI, "run", "--continue", json.session, "--prompt", "again"], { cwd: home, stdio: "ignore", env: { ...process.env, SKILL_ROUTER_HOME: home,
+    SKILL_ROUTER_AGY: agyOf(home), FAKE_AGY_LOG: log, FAKE_AGY_HOOKS: "1", TMP: tmp, TEMP: tmp, TMPDIR: tmp, USERPROFILE: home, HOME: home, ...env,
+    FAKE_AGY_MODE: "scene", FAKE_AGY_HANG: "1", FAKE_AGY_IMAGE: "late_1797755264999.jpg" } });
+  const closed = new Promise((r) => cli.on("close", r));
+  const image = path.join(dir, "late_1797755264999.jpg");
+  for (let i = 0; i < 200 && !fs.existsSync(image); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(fs.existsSync(image), "round 2 made its image");
+  cli.kill("SIGKILL");
+  await closed;
+  const { pid } = JSON.parse(fs.readFileSync(log, "utf8").trim().split("\n").pop());
+  try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+  const third = next(home, json.session, { ...env, FAKE_AGY_IMAGE: "third_1797755265999.jpg" });
+  assert.equal(third.json.ok, true);
+  assert.deepEqual(third.json.images.map((i) => i.name).sort(), ["late.jpg", "third.jpg"]);
 });
