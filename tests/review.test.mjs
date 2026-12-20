@@ -114,11 +114,12 @@ test("gather: allow sends a flagged file but never .env", () => {
   assert.equal(reason(r, ".env"), "secret file name");
 });
 
-test("gather: a deleted file is in the diff and in skipped", () => {
+test("gather: a deleted file is in the diff and named as deleted", () => {
   const root = repo({ "a.js": "gone line\n", "b.js": "b\n" });
   fs.rmSync(path.join(root, "a.js"));
   const r = gather(root, {});
-  assert.equal(reason(r, "a.js"), "deleted");
+  assert.deepEqual(r.deleted, ["a.js"], "its old text is sent, so it is not called skipped");
+  assert.deepEqual(r.skipped, []);
   assert.match(r.diff, /-gone line/);
   assert.deepEqual(r.files, []);
 });
@@ -240,7 +241,7 @@ test("cli prepare copies and reports without starting agy", () => {
 
 test("cli prepare reports errors and leaves no folder", () => {
   const b = bench({ "a.js": "1\n" }, {});
-  assert.deepEqual(b.cli(["review", "prepare"]), { ok: false, error: "nothing to review", skipped: [], secrets: [] });
+  assert.deepEqual(b.cli(["review", "prepare"]), { ok: false, error: "nothing to review", skipped: [], secrets: [], allowed: [], stagedDiffers: [] });
   assert.equal(b.cli(["review", "prepare", "--files", "no.js"]).error, "input not found: no.js");
   assert.equal(b.cli(["review", "prepare", "--files"]).error, "--files needs a value");
   assert.deepEqual(b.jobs(), []);
@@ -387,4 +388,116 @@ test("cli send: an unreadable answer is returned raw, a sentence about plans ins
   const r = send(b, prepared(b), [finding({ problem: "Let me in: no login check" })]);
   assert.deepEqual([r.ok, r.truncated, r.findings.length], [true, false, 1]);
   assert.deepEqual(b.jobs(), []);
+});
+
+// ---------- found by the final review ----------
+test("findings: a cut-off or prose answer is never an empty list", () => {
+  for (const t of ['[{"file":"a.js","line":1,"quote":"let a = []","problem":"lost da', "I found a serious bug: `items = []` is never filled.",
+    "The bug:\n```js\n[]\n```\nis never filled.", '[{"path":"a.js","description":"bad"}]']) assert.deepEqual(answer(t), { parsed: false, findings: [] }, t);
+  assert.equal(answer("```json\n[]\n```").parsed, true);
+  assert.equal(answer(" [ ] \n").parsed, true);
+  assert.equal(answer([finding(), { path: "x" }]).dropped, 1);
+});
+
+test("cli send: a cut-off answer keeps the copy and shows the text", () => {
+  const b = bench(), id = prepared(b);
+  const r = send(b, id, '[{"file":"a.js","quote":"let a = []","problem":"lost da');
+  assert.equal(r.parsed, false);
+  assert.match(r.response, /lost da/);
+  assert.deepEqual(b.jobs(), [id]);
+});
+
+test("findSecrets finds the usual forms in other languages", () => {
+  const v = "Zk39" + "fjQ2!", jwt = "eyJ" + "hbGciOiJIUzI1NiJ9.eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0.abc";
+  for (const t of [`#define SECRET_PASS "${v}"`, `const char* pass = "${v}";`, `char password[32] = "${v}";`, `const char WIFI_PASS[] = "${v}";`, `String wifiPass = "${v}";`, "DB_PASS=correcthorse", `SECRET_KEY = '${v}'`,
+    `const password: string = "${v}"`, `password: str = "${v}"`, `os.environ["DB_PASSWORD"] = "${v}"`, `"password" => "${v}"`, "const token = `" + v + "`", `<password>${v}</password>`,
+    `token = "${"a1B2".repeat(80)}"`, `password="example-Real-91x"`, "password=pa$$w0rd99x", `if (password == "${v}")`, "password: hunter2024", `dbpassword = "${v}"`, "mysql --password=Zk39fjQ277ab"]) assert.equal(findSecrets(t)[0]?.kind, "password", t);
+  const kinds = { "url-password": ["postgres://app:" + "Zk39fj@db.local/x", "mongodb+srv://u:" + "s3cr3tpw@c.example.net"], "jwt": [`Authorization: Bearer ${jwt}`],
+    "bearer-token": ["Authorization: Bearer " + "a1B2".repeat(8)], "gitlab-token": ["glpat-" + "a1B2".repeat(5)], "npm-token": ["npm_" + "a1B2".repeat(9)] };
+  for (const [kind, list] of Object.entries(kinds)) for (const t of list) assert.ok(findSecrets(t).some((h) => h.kind === kind), t);
+});
+
+test("findSecrets leaves ordinary code and translations alone", () => {
+  for (const t of ['"password": "Passwort"', '"password": "Şifrenizi girin"', 'password: "Forgot password?"', 'token: "access_token"', 'TOKEN = "csrf-token"', 'private_key="/etc/ssl/key1"',
+    "token: Token1234Type", "token = parser->next1", 'bypass = "lane-42-x"', 'compass: "north-east-1"', "password=password_field", "postgres://user:password@localhost/db", "postgres://${USER}:${PW}@host",
+    "https://example.com:8080/a@b", 'token = f"{prefix}-{n}"', "pass", 'secret: "./secrets/file1.txt"', "def login(user, password=None):", 'tokens = "a1-b2-c3"', "const token = tokens[12345678];"]) assert.deepEqual(findSecrets(t), [], t);
+});
+
+test("gather: --all from a subfolder stays in it", () => {
+  const root = repo({ "sub/a.js": "1\n", "lib/b.js": "2\n" });
+  put(root, { "sub/new.js": "n\n" });
+  assert.deepEqual(names(gather(path.join(root, "sub"), { all: true }).files), ["sub/a.js", "sub/new.js"]);
+});
+
+test("gather: a linked folder is not followed", () => {
+  const root = repo({ "a.js": "1\n", "lib/b.js": "2\n" }), other = mkTmp("gemini-linked-");
+  put(other, { "b.js": "outside\n", "new.js": "outside\n" });
+  put(root, { "a.js": "2\n" });
+  fs.rmSync(path.join(root, "lib"), { recursive: true });
+  fs.symlinkSync(other, path.join(root, "lib"), "junction");
+  for (const scope of [{}, { all: true }]) {
+    const r = gather(root, scope);
+    assert.deepEqual(names(r.files), ["a.js"]);
+    assert.doesNotMatch(r.diff, /outside/);
+    assert.ok(r.skipped.some((s) => s.file.startsWith("lib") && s.reason === "link"));
+  }
+});
+
+test("gather: allow means one file, named from the project root, and stays visible", () => {
+  const root = repo({ "x.js": "1\n" });
+  put(root, { "cfg.py": pw, "sub/cfg.py": pw });
+  const r = gather(path.join(root, "sub"), { allow: ["cfg.py"] });
+  assert.deepEqual(names(r.files), ["cfg.py"]);
+  assert.deepEqual(r.secrets, [{ file: "sub/cfg.py", line: 1, kind: "password" }]);
+  assert.deepEqual(r.allowed, [{ file: "cfg.py", line: 1, kind: "password" }]);
+});
+
+test("gather: the default scope also checks what is staged", () => {
+  const root = repo({ "a.py": "x\n", "b.py": "b\n" });
+  put(root, { "a.py": pw, "new.py": "n\n", "b.py": "b2\n" }); git(root, "add", "-A");
+  put(root, { "a.py": "ok\n", "b.py": "b3\n" }); fs.rmSync(path.join(root, "new.py"));
+  const r = gather(root, {});
+  assert.deepEqual(r.secrets, [{ file: "a.py", line: 1, kind: "password", staged: true }]);
+  assert.deepEqual(names(r.files), ["b.py"]);
+  assert.deepEqual(r.stagedDiffers.sort(), ["a.py", "b.py", "new.py"]);
+  assert.equal(reason(r, "new.py"), "staged, but missing on disk");
+});
+
+test("gather: a deleted UTF-16 file does not slip into the diff", () => {
+  const root = repo({ ".gitattributes": "*.txt diff\n", "a.js": "1\n", "old.txt": Buffer.from("\ufeff" + pw, "utf16le") });
+  fs.rmSync(path.join(root, "old.txt"));
+  put(root, { "a.js": "2\n" });
+  const r = gather(root, {});
+  assert.equal(reason(r, "old.txt"), "binary");
+  assert.doesNotMatch(r.diff, /old\.txt/);
+});
+
+test("gather: a git program inside the project is never run", { skip: process.platform !== "win32" }, () => {
+  const root = repo({ "a.js": "1\n" });
+  put(root, { "a.js": "2\n" });
+  fs.copyFileSync(path.join(process.env.SystemRoot, "System32", "whoami.exe"), path.join(root, "git.exe"));
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (/^NoDefaultCurrentDirectoryInExePath$/i.test(k)) delete env[k];
+  const script = `import { gather } from ${JSON.stringify(new URL("../scripts/gemini/review.mjs", import.meta.url).href)}; console.log(gather(".", {}).files.map((f) => f.file).join());`;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: root, env, encoding: "utf8" });
+  assert.match(r.stdout, /a\.js/, r.stderr);
+});
+
+test("cli review refuses unknown options and stray words", () => {
+  const b = bench();
+  const error = (...args) => b.cli(["review", "prepare", ...args]).error;
+  assert.equal(error("--stagd"), "unknown option: --stagd");
+  assert.equal(error("--files", "a.js", "b.js"), "unexpected: b.js (separate files with commas)");
+  assert.equal(error("no-such-folder"), "folder not found: no-such-folder");
+  assert.equal(b.cli(["review", "prepare", "--security", b.project]).ok, true, "the folder may come last");
+  assert.equal(b.cli(["review", "send", "x", "--model", "y"]).error, "unknown option: --model");
+});
+
+test("cli send: a secret in the prompt is refused without showing it", () => {
+  const b = bench(), id = prepared(b);
+  const r = send(b, id, [], {}, ["--prompt", `uses\n${pw}`]);
+  assert.equal(r.error, "secret in the prompt: line 2 (password)");
+  assert.ok(!JSON.stringify(r).includes(PASS));
+  assert.deepEqual(b.calls(), []);
+  assert.deepEqual(b.jobs(), [id]);
 });

@@ -17,9 +17,21 @@ export class ReviewError extends Error {
   constructor(code, extra = {}) { super(code); this.code = code; Object.assign(this, extra); }
 }
 
+// The git on PATH, by full path: Windows would otherwise prefer a git.exe lying in the reviewed project.
+let gitPath;
+function findGit() {
+  const names = process.platform === "win32" ? ["git.exe"] : ["git"];
+  for (const dir of (process.env.PATH || process.env.Path || "").split(path.delimiter).map((d) => d.replace(/^"|"$/g, "")).filter((d) => path.isAbsolute(d))) {
+    for (const n of names) { const p = path.join(dir, n); try { if (fs.statSync(p).isFile()) return p; } catch { /* next */ } }
+  }
+  return null;
+}
+
 function git(cwd, args, { buffer = false } = {}) {
-  const out = execFileSync("git", ["--literal-pathspecs", "-c", "core.quotepath=false", "-c", "core.fsmonitor=false", ...args],
-    { cwd, maxBuffer: 256 * 1024 * 1024, input: "", stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+  gitPath ??= findGit();
+  if (!gitPath) throw Object.assign(new Error("git not found"), { code: "ENOENT" });
+  const out = execFileSync(gitPath, ["--literal-pathspecs", "-c", "core.quotepath=false", "-c", "core.fsmonitor=false", ...args],
+    { cwd, maxBuffer: 256 * 1024 * 1024, input: "", stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" } });
   return buffer ? out : out.toString("utf8");
 }
 const zlist = (s) => s.split("\0").filter(Boolean);
@@ -54,6 +66,9 @@ function readWorking(root, file) {
   const p = path.join(root, file);
   let st;
   try { st = fs.lstatSync(p); } catch { return { reason: "deleted" }; }
+  // A linked folder on the way leads somewhere else, maybe out of the project.
+  const same = (s) => s.normalize("NFC").toLowerCase();
+  if (same(fs.realpathSync.native(path.dirname(p))) !== same(path.dirname(p))) return { reason: "link" };
   if (st.isSymbolicLink()) return { reason: "link" };
   if (st.isDirectory()) return { reason: "submodule" };
   if (!st.isFile()) return { reason: "not a regular file" };
@@ -85,6 +100,7 @@ function walk(root) {
 
 // Collect what a review would send. Scope: uncommitted changes, or staged, or named files, or the whole folder.
 // Secrets are reported by file, line and kind; a file with one is left out of `files` and of the diff.
+// allow: names from the project root, as printed here; such files are sent, their hits listed in `allowed`.
 export function gather(dir, { staged = false, files = [], all = false, context = [], allow = [] } = {}) {
   if ([staged, files.length > 0, all].filter(Boolean).length > 1) throw new ReviewError("choose one of --staged, --files, --all");
   const start = fs.realpathSync.native(path.resolve(dir));
@@ -93,7 +109,7 @@ export function gather(dir, { staged = false, files = [], all = false, context =
   const changes = !files.length && !all;
   if (changes && !top) throw new ReviewError("not a git project");
 
-  // A name may be relative to the start folder or to the project root (as printed by an earlier run).
+  // A file name may be relative to the start folder or to the project root (as printed by an earlier run).
   const candidates = (f) => [path.resolve(start, f), path.resolve(root, f)];
   const relative = (p) => path.relative(root, p).split(path.sep).join("/");
   const locate = (f) => {
@@ -104,19 +120,25 @@ export function gather(dir, { staged = false, files = [], all = false, context =
     if (rel.startsWith("../") || path.isAbsolute(rel)) throw new ReviewError(`file outside project: ${f}`);
     return rel;
   };
-  const allowed = new Set(allow.flatMap((f) => candidates(f).map(relative)));
+  const allowNames = new Set(allow.map((f) => relative(path.resolve(root, f))));
 
-  let wanted, base = null;
+  let wanted, base = null, stagedDiffers = [];
   if (files.length) wanted = files.map(locate);
-  else if (all) wanted = top ? zlist(git(root, ["ls-files", "-co", "--exclude-standard", "-z"])) : walk(root);
+  else if (all) wanted = top ? zlist(git(start, ["ls-files", "-co", "--full-name", "--exclude-standard", "-z"])) : walk(root);
   else {
     try { base = git(root, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]).trim(); } catch { base = git(root, ["hash-object", "-t", "tree", "--stdin"]).trim(); }
-    wanted = zlist(git(root, ["diff", ...(staged ? ["--cached"] : []), "--no-ext-diff", "--no-renames", "--name-only", "-z", base]));
-    if (!staged) wanted.push(...zlist(git(root, ["ls-files", "-o", "--exclude-standard", "-z"])));
+    const changed = (...args) => zlist(git(root, ["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", ...args]));
+    wanted = changed(...(staged ? ["--cached"] : []), base);
+    if (!staged) {
+      // Files whose staged version is not the one on disk: a commit would take the staged one, so it is checked too.
+      const onDisk = new Set(changed());
+      stagedDiffers = changed("--cached", base).filter((f) => onDisk.has(f));
+      wanted.push(...stagedDiffers, ...zlist(git(root, ["ls-files", "-o", "--exclude-standard", "-z"])));
+    }
   }
   const diffOf = (file) => git(root, ["diff", ...(staged ? ["--cached"] : []), "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", base, "--", file]);
 
-  const skipped = new Map(), secrets = [], diffs = [];
+  const skipped = new Map(), secrets = [], allowedHits = [], deleted = [], diffs = [];
   const skip = (file, reason) => { if (!skipped.has(file)) skipped.set(file, reason); };
   const take = (file, { read, diff = null, named = false }) => {
     const folder = !named && excludedFolder(file);
@@ -125,16 +147,23 @@ export function gather(dir, { staged = false, files = [], all = false, context =
     if (byName) return skip(file.replace(/\/$/, ""), byName), null;
     const { content, reason } = read(root, file);
     const problem = reason || contentProblem(content);
-    if (problem) skip(file.replace(/\/$/, ""), problem);
-    if (problem && !(problem === "deleted" && diff)) return null;
-    const patch = diff ? diff(file) : "";
-    if (!content && Buffer.byteLength(patch) > MAX_FILE) return null;
-    if (!allowed.has(file)) {
-      const hits = content ? findSecrets(content.toString("utf8")) : [];
-      const kinds = new Set(hits.map((h) => h.kind));
-      for (const { kind } of findSecrets(patch)) if (!kinds.has(kind)) { kinds.add(kind); hits.push({ line: null, kind }); }
-      if (hits.length) { secrets.push(...hits.map(({ line, kind }) => ({ file, line, kind }))); return null; }
+    const patch = diff && (!problem || problem === "deleted") ? diff(file) : "";
+    const hits = content && !problem ? findSecrets(content.toString("utf8")) : [];
+    const add = (list, where) => { for (const h of list) if (!hits.some((o) => o.kind === h.kind)) hits.push({ kind: h.kind, ...where(h) }); };
+    add(findSecrets(patch), () => ({ line: null }));
+    if (stagedDiffers.includes(file)) {
+      const index = readStaged(root, file).content;
+      if (index && !contentProblem(index)) add(findSecrets(index.toString("utf8")), (h) => ({ line: h.line, staged: true }));
     }
+    if (hits.length) {
+      (allowNames.has(file) ? allowedHits : secrets).push(...hits.map(({ line, kind, ...more }) => ({ file, line, kind, ...more })));
+      if (!allowNames.has(file)) return null;
+    }
+    const left = problem === "deleted" && diff
+      ? (!patch ? "staged, but missing on disk" : patch.includes("\0") ? "binary" : Buffer.byteLength(patch) > MAX_FILE ? "deleted, over 300 KB" : null)
+      : problem || (patch.includes("\0") ? "binary" : null);
+    if (left) return skip(file.replace(/\/$/, ""), left), null;
+    if (!content) deleted.push(file);
     if (patch) diffs.push(patch);
     return content ? { file, content } : null;
   };
@@ -144,12 +173,12 @@ export function gather(dir, { staged = false, files = [], all = false, context =
   const main = new Set(taken.map((t) => t.file));
   const extra = [...new Set(context.map(locate))].filter((f) => !main.has(f)).map((f) => take(f, { read: readWorking, named: true })).filter(Boolean);
   const diff = diffs.join("");
-  const left = { skipped: [...skipped].map(([file, reason]) => ({ file, reason })), secrets };
+  const left = { skipped: [...skipped].map(([file, reason]) => ({ file, reason })), secrets, allowed: allowedHits, stagedDiffers };
   if (!taken.length && !diff) throw new ReviewError("nothing to review", left);
   const sizes = [...taken, ...extra].map((t) => ({ file: t.file, bytes: t.content.length }));
   const bytes = Buffer.byteLength(diff) + sizes.reduce((n, s) => n + s.bytes, 0);
   if (bytes > MAX_TOTAL) throw new ReviewError("too-large", { bytes, biggest: sizes.sort((a, b) => b.bytes - a.bytes).slice(0, 5), ...left });
-  return { root, diff, files: taken, context: extra, ...left, bytes };
+  return { root, diff, files: taken, deleted, context: extra, ...left, bytes };
 }
 
 // Put the gathered files into a guarded job folder, so exactly what the user approves is sent later. Returns the record.
@@ -193,18 +222,24 @@ Answer with only a JSON array, no other text. One object per problem, the most s
 ${userText ? `\nWhat this code is meant to do, from the author:\n${userText}\n` : ""}`;
 }
 
+const str = (v) => (typeof v === "string" ? v : "");
+const usable = (f) => Boolean(f && str(f.file) && str(f.problem));
+
+// The list in Gemini's answer, or null. An empty list counts only as the whole answer: "[]" also occurs in quoted code
+// and in cut-off answers, and reading that as "nothing found" would hide a finding.
 function readAnswer(text) {
-  const tries = [text, ...[...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/gi)].map((m) => m[1])];
-  const end = text.lastIndexOf("]");
-  for (const m of text.matchAll(/\[(?=\s*[{\]])/g)) tries.push(text.slice(m.index, end + 1));
-  for (const t of tries) {
+  const list = (t) => {
     try {
       const value = JSON.parse(t);
       const found = Array.isArray(value) ? value : value?.findings;
-      if (Array.isArray(found)) return found;
-    } catch { /* next */ }
-  }
-  return null;
+      return Array.isArray(found) ? found : null;
+    } catch { return null; }
+  };
+  const whole = list(text.trim().replace(/^```(?:json)?\s*\n([\s\S]*)```$/i, "$1"));
+  if (whole) return whole.length && !whole.some(usable) ? null : whole;
+  const end = text.lastIndexOf("]");
+  const parts = [...[...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/gi)].map((m) => m[1]), ...[...text.matchAll(/\[(?=\s*\{)/g)].map((m) => text.slice(m.index, end + 1))];
+  return parts.map(list).find((l) => l?.some(usable)) || null;
 }
 
 const lines = (s) => s.split("\n").map((l) => l.trim());
@@ -227,12 +262,11 @@ function locate(f, sent, inDir, diffLines) {
 export function parseFindings(response, review, inDir) {
   const raw = readAnswer(String(response || ""));
   if (!raw) return { parsed: false, findings: [] };
-  const str = (v) => (typeof v === "string" ? v : "");
   const sent = new Map([...review.context.map((f) => [f, "context"]), ...review.files.map((f) => [f, "files"])]);
   let diff = "";
   try { diff = fs.readFileSync(path.join(inDir, "changes.diff"), "utf8"); } catch { /* no diff */ }
   const removed = diff.split("\n").filter((l) => l.startsWith("-") && !l.startsWith("---")).map((l) => l.slice(1).trim());
-  const findings = raw.filter((f) => f && str(f.file) && str(f.problem)).map((f) => {
+  const findings = raw.filter(usable).map((f) => {
     const line = Number(f.line);
     return locate({
       file: f.file.replace(/\\/g, "/").replace(/^(\.\/)?(in\/)?(files|context)\//, (m, a, b, c) => (sent.has(f.file) ? m : "")).replace(/^\.\//, ""),
@@ -241,5 +275,6 @@ export function parseFindings(response, review, inDir) {
       problem: f.problem, scenario: str(f.scenario), fix: str(f.fix), located: false,
     }, sent, inDir, removed);
   });
-  return { parsed: true, findings };
+  const dropped = raw.length - findings.length; // entries without a file or a problem
+  return { parsed: true, findings, ...(dropped ? { dropped } : {}) };
 }

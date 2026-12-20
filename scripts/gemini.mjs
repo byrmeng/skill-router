@@ -8,6 +8,7 @@ import { findAgy, runAgy, startAgy, parseResult, parseUsage } from "./gemini/agy
 import { loadState, saveState, classConfig, capabilities, learn, nextModel } from "./gemini/store.mjs";
 import { assertNotSecret, makeJob, stageFiles, buildPrompt, collectOutputs, collectArtifactImages, collectRound, listArtifactImages, isTruncated, removeJob } from "./gemini/job.mjs";
 import { gather, parseFindings, prepareReview, reviewIntro, reviewPrompt, ReviewError } from "./gemini/review.mjs";
+import { findSecrets } from "./gemini/secrets.mjs";
 import { changedOutputs, endSession, fingerprint, hashOutputs, listReviews, listSessions, loadReview, loadSession, saveSession } from "./gemini/session.mjs";
 
 const QUOTA_TTL_MS = 10 * 60 * 1000;
@@ -240,17 +241,33 @@ async function runJob(args, prepared = null) {
 
 const run = async (args) => out(await runJob(args));
 
-function reviewPrepare(args) {
-  const options = { staged: args.includes("--staged"), all: args.includes("--all"), security: args.includes("--security") };
-  for (const name of ["files", "context", "allow"]) {
-    options[name] = list(arg(name, args));
-    if (args.includes(`--${name}`) && (!options[name].length || options[name][0].startsWith("--"))) return out({ ok: false, error: `--${name} needs a value` });
+// Review commands take no unknown option and no stray word: a typo must not change what is sent. Returns { error } or { word }.
+function checkArgs(args, flags, withValue) {
+  let word;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (withValue.includes(a)) { if (args[i + 1] === undefined || args[i + 1].startsWith("--")) return { error: `${a} needs a value` }; i++; }
+    else if (flags.includes(a)) continue;
+    else if (a.startsWith("--")) return { error: `unknown option: ${a}` };
+    else if (word !== undefined || withValue.includes(args[i - 2])) return { error: `unexpected: ${a} (separate files with commas)` };
+    else word = a;
   }
+  return { word };
+}
+
+function reviewPrepare(args) {
+  const { error, word } = checkArgs(args, ["--staged", "--all", "--security"], ["--files", "--context", "--allow"]);
+  if (error) return out({ ok: false, error });
+  const dir = word ?? process.cwd();
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return out({ ok: false, error: `folder not found: ${dir}` });
+  const options = { staged: args.includes("--staged"), all: args.includes("--all"), security: args.includes("--security") };
+  for (const name of ["files", "context", "allow"]) options[name] = list(arg(name, args));
   const cfg = classConfig("review", loadState());
   try {
-    const gathered = gather(args[0] && !args[0].startsWith("--") ? args[0] : process.cwd(), options);
+    const gathered = gather(dir, options);
     const { id, security, files, context } = prepareReview(cfg, gathered, options);
-    return out({ ok: true, id, security, model: security ? cfg.securityModel : cfg.model, files, context, skipped: gathered.skipped, secrets: gathered.secrets, bytes: gathered.bytes });
+    return out({ ok: true, id, security, model: security ? cfg.securityModel : cfg.model, files, deleted: gathered.deleted, context,
+      skipped: gathered.skipped, secrets: gathered.secrets, allowed: gathered.allowed, stagedDiffers: gathered.stagedDiffers, bytes: gathered.bytes });
   } catch (e) {
     if (!(e instanceof ReviewError)) throw e;
     const { code, ...extra } = e;
@@ -259,13 +276,17 @@ function reviewPrepare(args) {
 }
 
 async function reviewSend(args) {
-  const found = loadReview(args[0]);
+  const { error: wrong, word } = checkArgs(args, [], ["--prompt", "--timeout"]);
+  if (wrong) return out({ ok: false, error: wrong });
+  const found = loadReview(word);
   if (!found) return out({ ok: false, error: "review not found" });
   const { review, job } = found;
   let text = "";
   if (args.includes("--prompt")) {
     try { text = readPrompt(arg("prompt", args) ?? ""); } catch (e) { return out({ ok: false, error: e.message }); }
   }
+  const [secret] = findSecrets(text);
+  if (secret) return out({ ok: false, error: `secret in the prompt: line ${secret.line} (${secret.kind})` });
   // Leftovers of an earlier try: an old guard log would count as proof that the guard runs now.
   fs.rmSync(path.join(job.root, "guard.log"), { force: true });
   fs.rmSync(job.outDir, { recursive: true, force: true });
