@@ -12,6 +12,9 @@ const NARRATION = /\b(I will|I'll|Let me|Now I|I'm going to)\b|(yapacağım|baş
 
 const stamp = () => new Date().toISOString().replace(/\.\d+Z$/, "").replace(/[-:]/g, "").replace("T", "-");
 
+// Real path, so the guard compares like with like (macOS /var -> /private/var, Windows 8.3 names, junctions).
+export const jobsDir = () => path.join(fs.realpathSync.native(os.tmpdir()), "skill-router-gemini");
+
 // Free name in dir: name.ext, then name-1.ext, name-2.ext ...
 function freeName(dir, name) {
   const ext = path.extname(name), base = name.slice(0, name.length - ext.length);
@@ -58,8 +61,7 @@ export function stageFiles(inDir, files, { base, replace = false } = {}) {
 
 // guardPath: for tests only (a guard under a non-ASCII path).
 export function makeJob(cls, cfg, files, { guardPath = GUARD, base } = {}) {
-  // Real path, so the guard compares like with like (macOS /var -> /private/var, Windows 8.3 names, junctions).
-  const root = path.join(fs.realpathSync.native(os.tmpdir()), "skill-router-gemini", `${stamp()}-${crypto.randomBytes(3).toString("hex")}`);
+  const root = path.join(jobsDir(), `${stamp()}-${crypto.randomBytes(3).toString("hex")}`);
   const inDir = path.join(root, "in"), outDir = path.join(root, "out"), agents = path.join(root, ".agents");
   checkInputs(files, base);
   let staged;
